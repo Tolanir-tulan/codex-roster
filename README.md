@@ -10,13 +10,17 @@
 
 ## 從原始碼啟動
 
-取得原始碼後雙擊「Codex帳號切換器.cmd」即可自動建置，單用桌面帳號切換無需 Python。也可執行 `powershell -ExecutionPolicy Bypass -File .\build.ps1`，再開啟 `release\v1.7.0\CodexRoster.exe`。發行維護請見[更新契約](docs/roster-update.md)。
+取得原始碼後雙擊「Codex帳號切換器.cmd」即可自動建置，單用桌面帳號切換無需 Python。也可執行 `powershell -ExecutionPolicy Bypass -File .\build.ps1`，再開啟 `release\v1.7.1\CodexRoster.exe`。發行維護請見[更新契約](docs/roster-update.md)。
 
 ## 選用的本機 AI 委派
 
 主要 Codex 可以透過 MCP 將工作交給獨立的 Codex 帳號、Antigravity（含 Gemini 模型）或[原生 Claude Code](docs/local-ai-bridge.md#native-claude-code)，並在同一個對話取回結果。這是獨立的 Python 工具。原有的 Roster 桌面程式與帳號切換流程不需要安裝它。請參閱[安裝、登入與驗證指南](docs/local-ai-bridge.md)。
 
 開啟 Roster 時，桌面控制會自動嘗試接管 Codex。要依額度切換帳號，可勾選「自動切換帳號」。「進階選項」提供自動續跑、工作狀態與 VS Code 整合。
+
+## v1.7.1
+
+- 整合帳號與配額管理，固定顯示 Antigravity 和 Claude Code 卡片。AI Bridge 派送唯讀任務前會先檢查工作區是否可讀。
 
 ## v1.7.0
 
@@ -142,7 +146,7 @@
 
 ```powershell
 $zip = Join-Path (Get-Location) 'codex-history-restore.zip'
-$result = Start-Process .\release\v1.7.0\CodexRoster.exe -ArgumentList '--export-history', 'latest', ('"' + $zip + '"') -WindowStyle Hidden -Wait -PassThru
+$result = Start-Process .\release\v1.7.1\CodexRoster.exe -ArgumentList '--export-history', 'latest', ('"' + $zip + '"') -WindowStyle Hidden -Wait -PassThru
 $result.ExitCode
 ```
 
@@ -428,7 +432,7 @@ v1.3.1 期間的桌面研究原型曾使用真正 App 通過「閒置查詢 → 
 
 此整合可選用，限本機 Windows 原生 Codex 後端；不支援 Remote / WSL 視窗。安裝擴充套件本身不會啟用控制。
 
-1. 在 Roster 展開「進階選項」，選「VS Code 整合…」中的「開啟整合安裝檔位置」，或找到 `release\v1.7.0\codex-account-switcher-vscode.vsix`。
+1. 在 Roster 展開「進階選項」，選「VS Code 整合…」中的「開啟整合安裝檔位置」，或找到 `release\v1.7.1\codex-account-switcher-vscode.vsix`。
 2. 在 VS Code 命令選單執行 `Extensions: Install from VSIX…`，選取該檔案。
 3. 執行 `Codex Roster: Enable Experimental Integration`，選取同一發行資料夾的 `ManagedBridge.exe`，閱讀並確認實驗功能說明。
 4. 等目前工作完成後，按 `Reload Window` 重新載入該視窗。首次啟用必須重新載入，新的 Codex 後端才會由整合管理。
