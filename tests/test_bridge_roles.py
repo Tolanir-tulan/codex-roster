@@ -173,16 +173,24 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
                                                    "secondary": {"usedPercent": 8, "windowDurationMins": 10080}}})
         with patch.object(cli, "load_agents", return_value=agents), patch.object(
                 codex_quota, "codex_quota", AsyncMock(return_value=rows)):
-            cards = await cli.quota_cards(overview=True)
-            self.assertEqual(len(cards), 2)
-            for card in cards:
+            async def codex_cards():
+                cards = await cli.quota_cards(overview=True)
+                fixed = [c for c in cards if c["Provider"] != "codex"]
+                self.assertCountEqual([(c["Provider"], c["Agent"], c["CanAdd"], c["Lines"]) for c in fixed],
+                                      [("antigravity", "antigravity", True, []), ("claude", "claude", True, [])])
+                profiles = [c for c in cards if c["Provider"] == "codex"]
+                self.assertCountEqual([c["Agent"] for c in profiles], agents.keys())
+                return profiles
+
+            for card in await codex_cards():
+                self.assertEqual(card["Identity"], self.b)
                 self.assertEqual([(r["Owner"], r["Pool"], r["Window"]) for r in card["Lines"]],
                                  [(self.b, "codex", "five_hour"), (self.b, "codex", "weekly")])
             async def swap(agent):
                 fixture(self.other, agent.id)
                 return rows
             with patch.object(codex_quota, "codex_quota", swap):
-                self.assertTrue(all(not card["Lines"] for card in await cli.quota_cards(overview=True)))
+                self.assertTrue(all(not card["Lines"] for card in await codex_cards()))
 
     async def test_overview_and_planning_share_weekly_reset_and_revalidate_profile(self):
         from datetime import datetime, timedelta, timezone
