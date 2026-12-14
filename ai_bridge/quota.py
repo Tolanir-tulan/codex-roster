@@ -104,26 +104,40 @@ async def google_quota(agent, *, overview=False) -> list[dict]:
     if not executable or not executable.is_absolute() or executable.suffix.lower() in {".cmd", ".bat", ".ps1"}:
         return _status("找不到可執行的 Antigravity CLI。" + _AGY_MANUAL)
 
+    stage = "準備環境"
     try:
         env = command_env(agent, "read_only", agent_env(agent))
-        with tempfile.TemporaryDirectory(prefix="ai-bridge-quota-") as directory:
-            cwd = Path(directory)
+        directory = tempfile.TemporaryDirectory(prefix="ai-bridge-quota-")
+        try:
+            cwd = Path(directory.name)
+            stage = "查詢版本"
             version_text, _, code, state = await _run(executable, ["--version"], cwd, env, 5)
+            if state == "timed_out":
+                return _status("Antigravity CLI 版本查詢逾時。" + _AGY_MANUAL)
             version = _AGY_VERSION.fullmatch(version_text) if state == "completed" and code == 0 else None
             if version is None:
                 return _status("無法確認 Antigravity CLI 版本。" + _AGY_MANUAL)
             minimum = tuple(map(int, version.groups()))
             if minimum < (1, 1, 11):
                 return _status("此版本的 Antigravity CLI 未提供非互動式額度查詢。" + _AGY_MANUAL)
+            stage = "檢查設定"
             validate_workspace(agent, cwd)
+            stage = "查詢額度"
             # Older supported releases handle the built-in slash command locally.
             # The dedicated command introduced in 1.5.22 also avoids a model turn.
             args = ["usage", "--json"] if minimum >= (1, 5, 22) else ["-p", "/usage", "--output-format", "json"]
             stdout, stderr, code, state = await _run(executable, args, cwd, env, 12)
+        finally:
+            # Windows can deny cleanup after a successful command. Preserve the
+            # actual command outcome, including signed-out and timeout responses.
+            try:
+                directory.cleanup()
+            except OSError:
+                pass
     except ValueError:
         return _status("目前的 Antigravity CLI 設定無法安全地自動查詢額度。" + _AGY_MANUAL)
     except OSError:
-        return _status("無法執行 Antigravity CLI 額度查詢。" + _AGY_MANUAL)
+        return _status(f"Antigravity CLI {stage}失敗。" + _AGY_MANUAL)
 
     if state == "timed_out":
         return _status("Antigravity CLI 額度查詢逾時。" + _AGY_MANUAL)

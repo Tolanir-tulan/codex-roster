@@ -91,6 +91,25 @@ class GoogleQuotaTests(unittest.IsolatedAsyncioTestCase):
             rows = await google_quota(provider(executable=executable))
         return rows, runner
 
+    async def test_cleanup_error_does_not_replace_cli_result(self):
+        with patch("ai_bridge.quota.tempfile.TemporaryDirectory") as temp:
+            temp.return_value.name = str(Path.cwd())
+            temp.return_value.cleanup.side_effect = PermissionError("private path")
+            rows, _ = await self.query("1.5.22", envelope([{"name": "Weekly", "remaining_fraction": 0.84}]))
+            self.assertEqual(rows[0]["remaining"], 84)
+            rows, _ = await self.query("1.5.22", "", code=1, stderr="not authenticated")
+            self.assertTrue(rows[0]["signed_out"])
+            self.assertEqual(temp.return_value.cleanup.call_count, 2)
+
+    async def test_cli_os_error_is_redacted_and_identifies_stage(self):
+        runner = AsyncMock(side_effect=[("1.5.22", "", 0, "completed"), OSError("private path")])
+        with patch("ai_bridge.quota.agent_env", return_value={}), patch("ai_bridge.quota.validate_workspace"), \
+                patch("ai_bridge.quota._run", runner):
+            rows = await google_quota(provider(executable=str(Path.cwd() / "agy.exe")))
+        self.assertIsNone(rows[0]["remaining"])
+        self.assertIn("查詢額度失敗", rows[0]["note"])
+        self.assertNotIn("private", str(rows))
+
     async def test_new_cli_uses_dedicated_quota_command_and_drops_identity(self):
         raw = envelope([{"name": "Weekly", "remaining_fraction": 0.67, "reset_time": "2026-12-13T01:02:03Z"},
                         {"name": "My private@example.com", "remaining_fraction": 0.99}])

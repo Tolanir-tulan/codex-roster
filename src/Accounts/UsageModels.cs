@@ -22,12 +22,16 @@ namespace CodexAccountSwitcher
         private bool HasUnknownWindowDuration { get; set; }
         public bool? HasFiveHourWindow { get { return FiveHour != null ? (bool?)true : HasUnknownWindowDuration ? null : (bool?)false; } }
 
+        internal bool IsFresh(DateTimeOffset now, TimeSpan maxAge)
+        {
+            return maxAge > TimeSpan.Zero && FetchedAt != default(DateTimeOffset) && now >= FetchedAt
+                && now - FetchedAt <= maxAge && !ResetReached(FiveHour, now) && !ResetReached(Weekly, now);
+        }
+
         public UsageAvailability GetAvailability(DateTimeOffset now, TimeSpan maxAge)
         {
             // Never infer renewed allowance from an old sample or a reset timestamp.
-            if (maxAge <= TimeSpan.Zero || FetchedAt == default(DateTimeOffset) || now < FetchedAt
-                || now - FetchedAt > maxAge || ResetReached(FiveHour, now) || ResetReached(Weekly, now))
-                return UsageAvailability.Unknown;
+            if (!IsFresh(now, maxAge)) return UsageAvailability.Unknown;
 
             // A known exhausted window blocks use even if another window is unavailable.
             if (ValidPercentage(FiveHour) && FiveHour.RemainingPercent.Value == 0

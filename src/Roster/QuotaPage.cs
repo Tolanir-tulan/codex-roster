@@ -15,10 +15,10 @@ namespace CodexAccountSwitcher
     {
         public bool Disabled { get; set; }
         internal bool Stale;
-        internal QuotaLine AsStale()
+        internal QuotaLine WithStale(bool stale)
         {
             var copy = (QuotaLine)MemberwiseClone();
-            copy.Stale = true;
+            copy.Stale = stale;
             return copy;
         }
         public string Label { get; set; }
@@ -43,7 +43,7 @@ namespace CodexAccountSwitcher
                 return String.IsNullOrWhiteSpace(Reset) ? "設定重置時間" : "系統  " + Reset;
             }
         }
-        public Brush Color { get { return !Known ? RosterTheme.Muted : BarValue <= 15 ? RosterTheme.Warning : RosterTheme.Primary; } }
+        public Brush Color { get { return Stale || !Known ? RosterTheme.Muted : BarValue <= 15 ? RosterTheme.Warning : RosterTheme.Primary; } }
     }
 
     public sealed class QuotaCard
@@ -94,7 +94,7 @@ namespace CodexAccountSwitcher
                     var index = lines.FindIndex(l => l.Pool == line.Pool && l.Window == line.Window &&
                         (line.Editable || line.Label == l.Label));
                     if (index >= 0 && (!line.Known || lines[index].Known || lines[index].Disabled)) continue;
-                    var retained = line.AsStale();
+                    var retained = line.WithStale(true);
                     if (index < 0) lines.Add(retained);
                     else lines[index] = retained;
                 }
@@ -135,6 +135,9 @@ namespace CodexAccountSwitcher
     {
         private readonly DispatcherTimer quotaTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
         private CancellationTokenSource quotaRequest;
+        private bool manualQuotaRequest;
+        private readonly DispatcherTimer savedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        private readonly HashSet<CancellationTokenSource> savedReads = new HashSet<CancellationTokenSource>();
 
         private void InitializeQuotaPage()
         {
@@ -147,13 +150,17 @@ namespace CodexAccountSwitcher
                 if (card != null && card.HasAction && !demo) await ManageProvider(card);
             }));
             Click("AccountsNav", delegate { ShowQuotaPage(); });
-            quotaTimer.Tick += async delegate { await UpdateQuotaPage(false, true); };
+            quotaTimer.Tick += async delegate { await UpdateQuotaPage(false); };
+            savedTimer.Tick += async delegate { await RefreshDueRows(ReadAccountUsage); };
             Window.Closed += delegate { StopQuotaPage(); };
         }
 
         private void StopQuotaPage()
         {
+            savedTimer.Stop();
+            foreach (var read in savedReads.ToArray()) read.Cancel();
             quotaTimer.Stop();
+            manualQuotaRequest = false;
             if (quotaRequest != null) quotaRequest.Cancel();
             quotaRequest = null;
         }
@@ -164,6 +171,7 @@ namespace CodexAccountSwitcher
             if (managingProvider) return;
             managingProvider = true;
             StopQuotaPage();
+            UpdateButtons();
             var status = Element<TextBlock>("QuotaStatus");
             status.Text = card.CanAdd ? "正在加入代理…" : "請在官方終端機完成登入或管理，結束後會自動更新。";
             string result = null;
@@ -174,10 +182,11 @@ namespace CodexAccountSwitcher
                 result = await BridgeQuotaReader.RoutingAsync(command, null, CancellationToken.None);
             }
             catch (ArgumentException) { }
-            finally { managingProvider = false; }
+            finally { managingProvider = false; UpdateButtons(); }
             if (closing) return;
             if (Element<Grid>("AccountsPage").Visibility == Visibility.Visible)
             {
+                savedTimer.Start();
                 quotaTimer.Start();
                 await UpdateQuotaPage(true);
                 if (String.IsNullOrEmpty(result)) status.Text += " 操作未完成，請確認代理設定與 CLI。";
@@ -196,7 +205,7 @@ namespace CodexAccountSwitcher
                 button.Background = selected ? RosterTheme.Primary : Brushes.Transparent;
                 button.Foreground = selected ? Brushes.White : RosterTheme.Ink;
             }
-            if (!demo) quotaTimer.Start();
+            if (!demo) { savedTimer.Start(); quotaTimer.Start(); }
             await UpdateQuotaPage(false);
         }
 
@@ -221,49 +230,95 @@ namespace CodexAccountSwitcher
             };
         }
 
-        private async Task<QuotaCard> ReadRosterCard(AccountRow row, bool force, CancellationToken token)
+        // Keep saved accounts independent of Bridge latency. Reserve at most two CLI sessions
+        // and let foreground reads supersede their own row without invalidating other rows.
+        internal async Task RefreshDueRows(Func<Account, CancellationToken, Task<AccountUsage>> read)
         {
+            if (OperationsBusy || closing || (automatic != null && automatic.IsRunning)) return;
+            var now = DateTimeOffset.UtcNow;
+            var due = List.Items.Cast<AccountRow>().Where(r => r.DueForRefresh(now))
+                .OrderBy(r => r.Usage == null ? DateTimeOffset.MinValue : r.Usage.FetchedAt)
+                .Take(2 - savedReads.Count).ToList();
+            await Task.WhenAll(due.Select(row => RefreshSavedRow(row, read)));
+        }
+
+        private async Task RefreshSavedRow(AccountRow row, Func<Account, CancellationToken, Task<AccountUsage>> read)
+        {
+            var request = row.BackgroundRead = new CancellationTokenSource();
+            savedReads.Add(request);
             var account = row.Account;
+            var auth = account.Auth;
             var cached = row.Usage;
-            if (demo || (!force && cached != null && cached.GetAvailability(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(10)) != UsageAvailability.Unknown))
-                return QuotaCard.FromAccount(account, row.Status, cached, row.UsageNote);
             try
             {
-                var usage = await Task.Run(async delegate
-                {
-                    using (var session = new UsageSession())
-                        return await session.ReadAsync(Installation.CliExe(), storage, account, token).ConfigureAwait(false);
-                }, token);
-                token.ThrowIfCancellationRequested();
-                if (List.Items.Contains(row) && !OperationsBusy && !row.IsUsageRefreshing && row.Usage == cached && account.Auth == row.Account.Auth)
-                    row.SetUsage(usage);
-                return QuotaCard.FromAccount(account, row.Status, usage, "");
+                AccountUsage usage = null;
+                try { usage = await read(account, request.Token); }
+                catch (OperationCanceledException) { if (request.IsCancellationRequested) return; }
+                catch (Exception) { /* A single failed account must not block other rows. */ }
+                if (request.IsCancellationRequested || !List.Items.Contains(row) || row.IsUsageRefreshing ||
+                    row.Usage != cached || row.Account.Auth != auth) return;
+                if (usage == null) row.UsageFailed("無法更新額度。");
+                else row.SetUsage(usage);
+            }
+            finally
+            {
+                savedReads.Remove(request);
+                row.BackgroundRead = null;
+                request.Dispose();
+            }
+        }
+
+        private Task<AccountUsage> ReadAccountUsage(Account account, CancellationToken token)
+        {
+            return Task.Run(async delegate
+            {
+                using (var session = new UsageSession())
+                    return await session.ReadAsync(Installation.CliExe(), storage, account, token).ConfigureAwait(false);
+            }, token);
+        }
+
+        private async Task<QuotaCard> ReadUnsavedCard(Account account, CancellationToken token)
+        {
+            try
+            {
+                var usage = demo ? null : await ReadAccountUsage(account, token);
+                return QuotaCard.FromAccount(account, "目前登入", usage, "");
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception error)
             {
-                token.ThrowIfCancellationRequested();
-                if (List.Items.Contains(row) && !OperationsBusy && !row.IsUsageRefreshing && row.Usage == cached)
-                    row.UsageFailed("無法更新額度。");
-                return QuotaCard.FromAccount(account, row.Status, null, error is UserError ? error.Message : "無法讀取額度，請稍後重試。");
+                return QuotaCard.FromAccount(account, "目前登入", null, error is UserError ? error.Message : "無法讀取額度，請稍後重試。");
             }
         }
 
-        private async Task UpdateQuotaPage(bool force, bool periodic = false)
+        private Task UpdateQuotaPage(bool force)
         {
-            if (managingProvider || quotaRequest != null || Element<Grid>("AccountsPage").Visibility != Visibility.Visible) return;
-            var request = quotaRequest = new CancellationTokenSource();
+            if (demo) return UpdateQuotaPage(force, token => Task.FromResult(ExampleBridgeCards()));
+            return UpdateQuotaPage(force, BridgeQuotaReader.ReadAsync);
+        }
+
+        internal async Task UpdateQuotaPage(bool force, Func<CancellationToken, Task<QuotaCard[]>> readBridge)
+        {
+            if (managingProvider || Element<Grid>("AccountsPage").Visibility != Visibility.Visible) return;
+            if (quotaRequest != null)
+            {
+                if (!force || manualQuotaRequest) return;
+                quotaRequest.Cancel();
+            }
+            manualQuotaRequest = force;
+            // Reset overrides and provider overview each have a 45s process timeout.
+            var request = quotaRequest = new CancellationTokenSource(TimeSpan.FromSeconds(50));
             var token = request.Token;
             var status = Element<TextBlock>("QuotaStatus");
             var refresh = Element<Button>("UsageButton");
-            refresh.IsEnabled = false;
+            refresh.IsEnabled = !force && !OperationsBusy;
             status.Text = "正在查詢各帳號剩餘額度…";
             try
             {
-                await LoadResetSnapshot(token);
+                var resets = LoadResetSnapshot(token);
                 token.ThrowIfCancellationRequested();
                 var rows = List.Items.Cast<AccountRow>().ToList();
-                var bridge = demo ? Task.FromResult(ExampleBridgeCards()) : BridgeQuotaReader.ReadAsync(token);
+                var bridge = readBridge(token);
                 var active = current;
                 if (!demo)
                 {
@@ -274,10 +329,10 @@ namespace CodexAccountSwitcher
                     }
                     catch { active = null; }
                 }
-                QuotaCard unsaved = null;
-                if (active != null && !rows.Any(r => r.Account.Id == active.Id && !r.Account.PendingLogin))
-                    unsaved = await ReadRosterCard(new AccountRow { Account = active, Status = "目前登入" }, force, token);
-
+                var currentCard = active != null && !rows.Any(r => r.Account.Id == active.Id && !r.Account.PendingLogin)
+                    ? ReadUnsavedCard(active, token) : Task.FromResult<QuotaCard>(null);
+                await Task.WhenAll(resets, bridge, currentCard);
+                var unsaved = await currentCard;
                 var extra = await bridge;
                 token.ThrowIfCancellationRequested();
                 var saved = List.Items.Cast<AccountRow>().Select(r => r.Account.Id).ToList();
@@ -288,22 +343,22 @@ namespace CodexAccountSwitcher
                     items.Insert(0, unsaved);
                 ShowQuotaCards(items);
 
-                // Initial and manual refresh already query saved rows in RefreshUsage.
-                if (periodic)
-                    foreach (var row in rows)
-                    {
-                        if (OperationsBusy || (automatic != null && automatic.IsRunning) || !List.Items.Contains(row)) break;
-                        if (!row.IsUsageRefreshing) await ReadRosterCard(row, false, token);
-                    }
-                token.ThrowIfCancellationRequested();
                 status.Text = (demo ? "示範資料" : "查詢完成 " + DateTime.Now.ToString("HH:mm:ss")) +
-                    "   ·   每分鐘更新，點選時間可編輯預計重置時間（本機時間）";
+                    "   ·   定期更新，點選時間可編輯預計重置時間（本機時間）";
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                if (quotaRequest == request) status.Text = "額度查詢逾時，請重新整理。";
+            }
             catch { if (!token.IsCancellationRequested) status.Text = "部分額度查詢失敗，請稍後重新整理。"; }
             finally
             {
-                if (quotaRequest == request) { quotaRequest = null; refresh.IsEnabled = !OperationsBusy; }
+                if (quotaRequest == request)
+                {
+                    quotaRequest = null;
+                    manualQuotaRequest = false;
+                    refresh.IsEnabled = !OperationsBusy;
+                }
                 request.Dispose();
             }
         }

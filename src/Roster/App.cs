@@ -53,7 +53,23 @@ namespace CodexAccountSwitcher
         public string Saved { get { return "儲存於 " + Account.SavedAt; } }
         public string Status { get; set; }
         public AccountUsage Usage { get; private set; }
-        public string UsageNote { get; private set; }
+        private string usageNote = "尚未查詢額度";
+        private bool Expired { get { return Usage != null && !Usage.IsFresh(DateTimeOffset.UtcNow, UsageMaxAge); } }
+        public string UsageNote
+        {
+            get
+            {
+                if (IsUsageRefreshing || !Expired) return usageNote;
+                return "上次資料已過期 · 更新於 " + Usage.FetchedAt.ToLocalTime().ToString("HH:mm:ss");
+            }
+        }
+        internal CancellationTokenSource BackgroundRead;
+        private DateTimeOffset retryAfter;
+        internal bool DueForRefresh(DateTimeOffset now)
+        {
+            return BackgroundRead == null && !IsUsageRefreshing && now >= retryAfter &&
+                (Usage == null || !Usage.IsFresh(now, UsageMaxAge - TimeSpan.FromSeconds(20)));
+        }
         public bool IsUsageRefreshing { get; private set; }
         public UsageAvailability Availability
         { get { return Usage == null || IsUsageRefreshing ? UsageAvailability.Unknown : Usage.GetAvailability(DateTimeOffset.UtcNow, UsageMaxAge); } }
@@ -62,7 +78,6 @@ namespace CodexAccountSwitcher
         public Brush AvailabilityBrush
         { get { return Availability == UsageAvailability.Available ? RosterTheme.Primary : Availability == UsageAvailability.Exhausted ? RosterTheme.Warning : RosterTheme.Muted; } }
         public event PropertyChangedEventHandler PropertyChanged;
-        public AccountRow() { UsageNote = "尚未查詢額度"; }
         public bool FiveHourAvailable { get { return Usage != null && Usage.FiveHour != null && Usage.FiveHour.RemainingPercent.HasValue; } }
         public bool WeeklyAvailable { get { return Usage != null && Usage.Weekly != null && Usage.Weekly.RemainingPercent.HasValue; } }
         public double FiveHourValue { get { return FiveHourAvailable ? Usage.FiveHour.RemainingPercent.Value : 0; } }
@@ -79,7 +94,12 @@ namespace CodexAccountSwitcher
             return window.ResetsAt.Value.ToLocalTime().ToString("MM/dd HH:mm") + " 重設（本機時間）";
         }
         public void Notify()
-        { var handler = PropertyChanged; if (handler != null) handler(this, new PropertyChangedEventArgs(null)); }
+        {
+            bool stale = Usage == null || IsUsageRefreshing || Expired;
+            if (Lines != null && Lines.Any(line => line.Stale != stale))
+                Lines = Lines.Select(line => line.WithStale(stale)).ToArray();
+            var handler = PropertyChanged; if (handler != null) handler(this, new PropertyChangedEventArgs(null));
+        }
         public QuotaLine[] Lines { get; private set; }
         internal Action<QuotaLine> PrepareLine;
         internal void UpdateLines()
@@ -93,16 +113,29 @@ namespace CodexAccountSwitcher
             Notify();
         }
         public void BeginUsage()
-        { IsUsageRefreshing = true; UsageNote = Usage == null ? "正在查詢…" : "正在更新…（目前顯示上次資料）"; Notify(); }
+        {
+            if (BackgroundRead != null) BackgroundRead.Cancel();
+            IsUsageRefreshing = true;
+            usageNote = Usage == null ? "正在查詢…" : "正在更新…（目前顯示上次資料）";
+            Notify();
+        }
         public void SetUsage(AccountUsage usage)
         {
             Usage = usage;
             IsUsageRefreshing = false;
-            UsageNote = (usage.HasMalformedData ? "額度資料異常 · " : usage.FiveHour == null && usage.Weekly == null ? "服務未提供這兩種上限 · " : usage.FiveHour == null && usage.Weekly != null ? "僅提供每週上限，依每週額度判斷 · " : "") + "更新於 " + usage.FetchedAt.ToLocalTime().ToString("HH:mm:ss");
+            var now = DateTimeOffset.UtcNow;
+            retryAfter = usage.IsFresh(now, UsageMaxAge) ? default(DateTimeOffset) : now.AddSeconds(30);
+            usageNote = (usage.HasMalformedData ? "額度資料異常 · " : usage.FiveHour == null && usage.Weekly == null ? "服務未提供這兩種上限 · " : usage.FiveHour == null && usage.Weekly != null ? "僅提供每週上限，依每週額度判斷 · " : "") + "更新於 " + usage.FetchedAt.ToLocalTime().ToString("HH:mm:ss");
             UpdateLines();
         }
         public void UsageFailed(string message)
-        { IsUsageRefreshing = false; Usage = null; UsageNote = message + (Lines != null && Lines.Length > 0 ? "（上次資料，已過期）" : ""); Notify(); }
+        {
+            IsUsageRefreshing = false;
+            Usage = null;
+            retryAfter = DateTimeOffset.UtcNow.AddSeconds(30);
+            usageNote = message + (Lines != null && Lines.Length > 0 ? "（上次資料，已過期）" : "");
+            Notify();
+        }
     }
 
     public sealed partial class MainView
@@ -499,11 +532,7 @@ namespace CodexAccountSwitcher
             if (row != null) row.BeginUsage();
             try
             {
-                string cli = Installation.CliExe();
-                var result = await Task.Run(async delegate
-                {
-                    using (var session = new UsageSession()) return await session.ReadAsync(cli, storage, account, token).ConfigureAwait(false);
-                }, token);
+                var result = await ReadAccountUsage(account, token);
                 token.ThrowIfCancellationRequested();
                 if (row != null && List.Items.Contains(row) && row.Account.Auth == account.Auth) row.SetUsage(result);
                 return result;
@@ -963,7 +992,7 @@ namespace CodexAccountSwitcher
             bool operationsReady = !OperationsBusy;
             foreach (string name in new[] { "AddButton", "SaveButton", "UsageButton", "RenameButton", "RemoveButton", "SwitchButton", "RestoreButton", "MoveUpButton", "MoveDownButton" })
                 Element<Button>(name).IsEnabled = operationsReady && (vault != null || demo);
-            Element<Button>("UsageButton").IsEnabled = operationsReady && quotaRequest == null;
+            Element<Button>("UsageButton").IsEnabled = operationsReady && !manualQuotaRequest && !managingProvider;
             Element<Button>("SaveButton").IsEnabled &= current != null;
             foreach (string name in new[] { "RenameButton", "RemoveButton", "SwitchButton" }) Element<Button>(name).IsEnabled &= Selected != null;
             Element<Button>("SwitchButton").IsEnabled &= Selected != null && (current == null || Selected.Id != current.Id || (Selected.PendingLogin && Selected.Auth != currentRaw));
@@ -1077,32 +1106,36 @@ namespace CodexAccountSwitcher
             busy = true; cancellation = new CancellationTokenSource();
             Element<Button>("BrowserButton").Visibility = Visibility.Collapsed;
             UpdateButtons();
-            var rows = List.Items.Cast<AccountRow>().ToList();
             int completed = 0, failed = 0;
             try
             {
                 // Read current credentials again before querying; never replace a pending login.
                 Refresh();
-                rows = List.Items.Cast<AccountRow>().ToList();
-                string cli = Installation.CliExe();
-                foreach (var row in rows)
+                var pending = new Queue<AccountRow>(List.Items.Cast<AccountRow>());
+                int total = pending.Count;
+                var token = cancellation.Token;
+                // Both workers dequeue and publish on the UI dispatcher.
+                Func<Task> worker = async delegate
                 {
-                    cancellation.Token.ThrowIfCancellationRequested();
-                    row.BeginUsage();
-                    Status("正在查詢帳號額度（" + (completed + failed + 1) + "/" + rows.Count + "）… 可按取消。查詢不會切換目前帳號。");
-                    try
+                    while (pending.Count > 0)
                     {
-                        using (var session = new UsageSession())
+                        token.ThrowIfCancellationRequested();
+                        var row = pending.Dequeue();
+                        row.BeginUsage();
+                        Status("正在查詢帳號額度（已完成 " + (completed + failed) + "/" + total + "）… 可按取消。查詢不會切換目前帳號。");
+                        try
                         {
-                            var usage = await session.ReadAsync(cli, storage, row.Account, cancellation.Token);
-                            cancellation.Token.ThrowIfCancellationRequested();
-                            row.SetUsage(usage); completed++;
+                            var usage = await ReadAccountUsage(row.Account, token);
+                            token.ThrowIfCancellationRequested();
+                            row.SetUsage(usage);
+                            completed++;
                         }
+                        catch (OperationCanceledException) { row.UsageFailed("查詢已取消，請重新更新額度。"); throw; }
+                        catch (Exception ex)
+                        { row.UsageFailed(ex is UserError ? ex.Message : "暫時無法查詢，請稍後重試。"); failed++; }
                     }
-                    catch (OperationCanceledException) { row.UsageFailed("查詢已取消，請重新更新額度。"); throw; }
-                    catch (Exception ex)
-                    { row.UsageFailed(ex is UserError ? ex.Message : "暫時無法查詢，請稍後重試。"); failed++; }
-                }
+                };
+                await Task.WhenAll(worker(), worker());
                 Status("已更新 " + completed + " 個帳號的額度。" + (failed > 0 ? "另有 " + failed + " 個查詢失敗，請查看各帳號提示。" : "") + " 數值以查詢時間為準。");
             }
             catch (OperationCanceledException) { Status("額度查詢已取消，目前登入不受影響。"); }

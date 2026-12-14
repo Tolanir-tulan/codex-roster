@@ -493,6 +493,80 @@ namespace CodexAccountSwitcher
                 }
                 finally { view.Window.Close(); }
             });
+            test("Weekly samples refresh before expiry and expired lines never imply eligibility", delegate
+            {
+                var now = DateTimeOffset.UtcNow;
+                var row = new AccountRow { Account = Account.Parse(SelfTests.Auth("user", "workspace", "user@example.com", "prolite", "fake")) };
+                var usage = new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 97, ResetsAt = now.AddDays(5) }, FetchedAt = now };
+                row.SetUsage(usage);
+                Check(!row.DueForRefresh(now.AddSeconds(10)) && row.DueForRefresh(now.AddSeconds(45)));
+                Check(row.Availability == UsageAvailability.Available && row.UsageNote.Contains("依每週額度判斷"));
+                usage.FetchedAt = now.AddSeconds(-61);
+                row.Notify();
+                Check(row.Availability == UsageAvailability.Unknown && row.UsageNote.Contains("過期"));
+                Check(!row.UsageNote.Contains("依每週") && row.Lines.Single().Percent == "97% 舊");
+                usage.FetchedAt = now;
+                usage.Weekly.ResetsAt = now;
+                row.SetUsage(usage);
+                Check(row.Lines.Single().Stale && row.Availability == UsageAvailability.Unknown);
+                usage.Weekly.ResetsAt = now.AddDays(4);
+                row.SetUsage(usage);
+                Check(!row.Lines.Single().Stale);
+                row.UsageFailed("failed");
+                Check(row.Lines.Single().Stale && row.Usage == null && !row.DueForRefresh(now));
+            });
+            test("A slow provider refresh leaves manual refresh available and cannot overwrite its result", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    var delayed = new TaskCompletionSource<QuotaCard[]>();
+                    var pending = view.UpdateQuotaPage(false, token => delayed.Task);
+                    Check(!pending.IsCompleted && Button(view, "UsageButton").IsEnabled);
+                    Click(view, "UsageButton");
+                    var status = (TextBlock)view.Window.FindName("QuotaStatus");
+                    string completed = status.Text;
+                    var cards = (ItemsControl)view.Window.FindName("QuotaCards");
+                    var latest = cards.ItemsSource;
+                    delayed.SetResult(new QuotaCard[0]);
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                        System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(pending.Status == TaskStatus.RanToCompletion && Button(view, "UsageButton").IsEnabled);
+                    Check(ReferenceEquals(latest, cards.ItemsSource) && completed == status.Text);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Saved rows refresh independently and late results cannot undo a foreground failure", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    var list = (ListBox)view.Window.FindName("AccountList");
+                    var first = (AccountRow)list.Items[0];
+                    var second = (AccountRow)list.Items[1];
+                    first.Usage.FetchedAt = second.Usage.FetchedAt = DateTimeOffset.UtcNow.AddSeconds(-45);
+                    var delayed = new TaskCompletionSource<AccountUsage>();
+                    var updated = new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 84 }, FetchedAt = DateTimeOffset.UtcNow };
+                    var pending = view.RefreshDueRows((account, token) =>
+                        account == first.Account ? delayed.Task : Task.FromResult(updated));
+                    Check(!pending.IsCompleted && second.Usage == updated && first.Availability == UsageAvailability.Available);
+                    int duplicates = 0;
+                    view.RefreshDueRows((account, token) => { duplicates++; return Task.FromResult(updated); }).GetAwaiter().GetResult();
+                    Check(duplicates == 0);
+                    first.BeginUsage();
+                    Check(first.BackgroundRead.IsCancellationRequested);
+                    first.UsageFailed("foreground");
+                    delayed.SetResult(updated);
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                        System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(pending.Status == TaskStatus.RanToCompletion && first.BackgroundRead == null && first.Usage == null);
+                    Check(first.UsageNote.Contains("foreground") && second.Availability == UsageAvailability.Available);
+                    second.Usage.FetchedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+                    view.RefreshDueRows((account, token) => { throw new UserError("failed"); }).GetAwaiter().GetResult();
+                    Check(second.Usage == null && second.Lines.Single().Stale && second.BackgroundRead == null);
+                }
+                finally { view.Window.Close(); }
+            });
             test("Usage badges distinguish querying, exhausted, missing, and stale snapshots", delegate
             {
                 var row = new AccountRow();
