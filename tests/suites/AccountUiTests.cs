@@ -59,6 +59,8 @@ namespace CodexAccountSwitcher
                 Func<string, QuotaCard> ag = id => new QuotaCard { Provider = "antigravity", Agent = "agy", Identity = id,
                     Lines = new[] { new QuotaLine { Owner = "agent:agy", Pool = "gemini", Window = "weekly", Remaining = 50 } } };
                 var old = ag("first");
+                QuotaCard.Merge(new QuotaCard[0], new[] { old });
+                var received = old.Lines[0].ReceivedAt.Value;
                 var claude = new QuotaCard { Provider = "claude", Agent = "work", Note = "signed in", Lines = new QuotaLine[0] };
                 var partial = ag("first");
                 partial.Lines[0].Window = "five_hour";
@@ -68,6 +70,11 @@ namespace CodexAccountSwitcher
                 Check(partial.Lines.Length == 2 && partial.Lines[0].Remaining == 0 && partial.Lines[1].Stale);
                 var failure = QuotaCard.Merge(merged, BridgeQuotaReader.Parse("bad"));
                 Check(failure.Single(c => c.Agent == "agy").Lines.All(l => l.Stale));
+                var retained = failure.Single(c => c.Agent == "agy").Lines.Single(l => l.Window == "weekly");
+                Check(retained.ReceivedAt == received && retained.DisplayLabel.Contains("非即時") &&
+                    retained.DisplayLabel.Contains(received.LocalDateTime.ToString("MM/dd HH:mm:ss")));
+                var recovered = QuotaCard.Merge(failure, new[] { ag("first") }).Single(c => c.Agent == "agy");
+                Check(!recovered.Lines.Single(l => l.Window == "weekly").Stale);
                 Check(failure.Single(c => c.Agent == "work").Note.Contains("signed in"));
                 var changed = ag("second");
                 var disabled = ag("first");

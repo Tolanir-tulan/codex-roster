@@ -22,6 +22,16 @@ namespace CodexAccountSwitcher
             return copy;
         }
         public string Label { get; set; }
+        internal DateTimeOffset? ReceivedAt;
+        public string DisplayLabel
+        {
+            get
+            {
+                return Stale && ReceivedAt.HasValue
+                    ? Label + "\n非即時 · " + ReceivedAt.Value.LocalDateTime.ToString("MM/dd HH:mm:ss")
+                    : Label;
+            }
+        }
         public string Owner { get; set; }
         public string Pool { get; set; }
         public string Window { get; set; }
@@ -66,6 +76,10 @@ namespace CodexAccountSwitcher
         internal static QuotaCard[] Merge(QuotaCard[] previous, QuotaCard[] incoming)
         {
             var result = incoming.ToList();
+            var received = DateTimeOffset.UtcNow;
+            foreach (var card in incoming.Where(c => c.Provider == "antigravity"))
+                foreach (var line in card.Lines.Where(l => l.Known && !l.Stale))
+                    if (!line.ReceivedAt.HasValue) line.ReceivedAt = received;
             bool complete = incoming.Length > 0 && incoming.All(c => c.SnapshotSize == incoming.Length);
             foreach (var old in previous.Where(c => c.Provider == "antigravity" || c.Provider == "claude"))
             {
@@ -98,7 +112,7 @@ namespace CodexAccountSwitcher
                     if (index < 0) lines.Add(retained);
                     else lines[index] = retained;
                 }
-                if (lines.Any(l => l.Stale)) card.Note += " 標示「舊」的額度為上次資料，已過期。";
+                if (lines.Any(l => l.Stale)) card.Note += " 標示「舊」的額度已過期，時間為上次接收時間。";
                 card.Lines = lines.ToArray();
             }
             return result.ToArray();
@@ -297,6 +311,17 @@ namespace CodexAccountSwitcher
             return UpdateQuotaPage(force, BridgeQuotaReader.ReadAsync);
         }
 
+        private void MarkAntigravityStale()
+        {
+            foreach (var card in quotaCards.Where(c => c.Provider == "antigravity" && c.Lines.Any(l => l.Known && !l.Stale)))
+            {
+                card.Lines = card.Lines.Select(l => l.Known ? l.WithStale(true) : l).ToArray();
+                card.Note = "未取得最新額度，時間為上次接收時間。";
+                card.Uncertain = true;
+            }
+            Element<ItemsControl>("QuotaCards").Items.Refresh();
+        }
+
         internal async Task UpdateQuotaPage(bool force, Func<CancellationToken, Task<QuotaCard[]>> readBridge)
         {
             if (managingProvider || Element<Grid>("AccountsPage").Visibility != Visibility.Visible) return;
@@ -348,9 +373,20 @@ namespace CodexAccountSwitcher
             }
             catch (OperationCanceledException)
             {
-                if (quotaRequest == request) status.Text = "額度查詢逾時，請重新整理。";
+                if (quotaRequest == request)
+                {
+                    MarkAntigravityStale();
+                    status.Text = "額度查詢逾時，請重新整理。";
+                }
             }
-            catch { if (!token.IsCancellationRequested) status.Text = "部分額度查詢失敗，請稍後重新整理。"; }
+            catch
+            {
+                if (quotaRequest == request)
+                {
+                    MarkAntigravityStale();
+                    status.Text = "部分額度查詢失敗，請稍後重新整理。";
+                }
+            }
             finally
             {
                 if (quotaRequest == request)

@@ -1,5 +1,6 @@
 """Bounded asynchronous subprocess execution with process-tree cleanup."""
 import asyncio
+from contextlib import ExitStack
 import ctypes
 import os
 import signal
@@ -55,7 +56,24 @@ class _Job:
             self.handle = None
 
 
-async def run_process(argv, cwd, env, stdin, timeout, cancelled, progress):
+async def run_process(argv, cwd, env, stdin, timeout, cancelled, progress, *, anonymous_pipes=False):
+    with ExitStack() as stack:
+        pipes = None
+        if anonymous_pipes and os.name == "nt":
+            # Proactor pipes require named-pipe access. Quota probes only
+            # write the one-byte job gate, so synchronous anonymous pipes
+            # suffice, with blocking reads moved off the event loop.
+            if stdin is not None:
+                raise ValueError("Anonymous probes cannot send input")
+            def pipe():
+                r, w = os.pipe()
+                return (stack.enter_context(os.fdopen(r, "rb", buffering=0)),
+                        stack.enter_context(os.fdopen(w, "wb", buffering=0)))
+            pipes = pipe(), pipe(), pipe()
+        return await _run_process(argv, cwd, env, stdin, timeout, cancelled, progress, pipes)
+
+
+async def _run_process(argv, cwd, env, stdin, timeout, cancelled, progress, pipes):
     job = _Job()
     proc = None
     try:
@@ -66,7 +84,18 @@ async def run_process(argv, cwd, env, stdin, timeout, cancelled, progress):
             # A Windows venv executable is a launcher and may spawn its interpreter
             # before assignment. Gate the native interpreter itself.
             command = [sys._base_executable, "-I", "-S", "-c", bootstrap, *argv]
-        proc = await asyncio.create_subprocess_exec(*command, cwd=str(cwd), env=env, stdin=asyncio.subprocess.PIPE if stdin is not None or os.name == "nt" else asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=os.name != "nt")
+        input_pipe = asyncio.subprocess.PIPE if stdin is not None or os.name == "nt" else asyncio.subprocess.DEVNULL
+        output_pipe = error_pipe = asyncio.subprocess.PIPE
+        if pipes:
+            (input_pipe, gate), (stdout, output_pipe), (stderr, error_pipe) = pipes
+        proc = await asyncio.create_subprocess_exec(*command, cwd=str(cwd), env=env, stdin=input_pipe,
+            stdout=output_pipe, stderr=error_pipe, start_new_session=os.name != "nt")
+        if pipes:
+            input_pipe.close()
+            output_pipe.close()
+            error_pipe.close()
+        else:
+            stdout, stderr = proc.stdout, proc.stderr
         try:
             job.assign(proc.pid)
         except BaseException:
@@ -77,7 +106,7 @@ async def run_process(argv, cwd, env, stdin, timeout, cancelled, progress):
             data = bytearray()
             head = _LIMIT // 32
             while True:
-                chunk = await stream.read(8192)
+                chunk = await asyncio.to_thread(stream.read, 8192) if pipes else await stream.read(8192)
                 if not chunk:
                     break
                 data.extend(chunk)
@@ -87,9 +116,12 @@ async def run_process(argv, cwd, env, stdin, timeout, cancelled, progress):
                     data[head - 1] = 10
                 progress(chunk.decode("utf-8", errors="replace"))
             return data.decode("utf-8", errors="replace")
-        readers = [asyncio.create_task(read(proc.stdout)), asyncio.create_task(read(proc.stderr))]
+        readers = [asyncio.create_task(read(stdout)), asyncio.create_task(read(stderr))]
         async def write():
-            if stdin is not None or os.name == "nt":
+            if pipes:
+                with gate:
+                    gate.write(b"\x01")
+            elif stdin is not None or os.name == "nt":
                 try:
                     proc.stdin.write((b"\x01" if os.name == "nt" else b"") + (stdin or b""))
                     await proc.stdin.drain()

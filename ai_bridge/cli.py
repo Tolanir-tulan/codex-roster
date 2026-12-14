@@ -18,6 +18,18 @@ async def quota_cards(*, overview=False):
     from .quota import google_quota, quota_token
     from .roles import profile_id
 
+    # Aliases sharing the same CLI home must not race its local state.
+    # Discard these tasks after this refresh, including any failures.
+    google_reads = {}
+
+    async def read_google(agent, home):
+        if agent.provider != "antigravity":
+            return await google_quota(agent, overview=overview)
+        key = (getattr(agent, "executable", None), home)
+        if key not in google_reads:
+            google_reads[key] = asyncio.create_task(google_quota(agent, overview=overview))
+        return await google_reads[key]
+
     async def read(agent):
         name = {"codex": "Codex", "antigravity": "Google", "gemini": "Gemini CLI", "claude": "Claude Code"}[agent.provider]
         card = {"Name": agent.display_name, "Source": name + " · " + agent.id, "Note": "", "Lines": []}
@@ -41,7 +53,7 @@ async def quota_cards(*, overview=False):
             codex = agent.provider == "codex"
             home = getattr(agent, "profile_directory", None)
             owner = profile_id(home) if codex and overview else "agent:" + agent.id
-            rows = await (codex_quota(agent) if agent.provider == "codex" else google_quota(agent, overview=overview))
+            rows = await (codex_quota(agent) if codex else read_google(agent, home))
             if codex and overview and any(row.get("window") for row in rows) and (not owner or owner != profile_id(home)):
                 return {**card, "Note": "無法確認帳號，請重新整理。"}
             if overview:
@@ -72,8 +84,10 @@ async def quota_cards(*, overview=False):
                 card["Lines"].append(line)
             card["Note"] = " ".join(notes)
             if agent.provider == "antigravity":
-                if overview and card["Lines"]:
+                if overview and any(line["Remaining"] is not None for line in card["Lines"]):
                     card["Note"] = "已取得 CLI 用量。" + card["Note"]
+                elif overview and not card["SignedOut"]:
+                    card["Uncertain"] = True
                 card["Lines"].sort(key=lambda item: (item["Label"].split(" · ")[0], "每週" in item["Label"]))
         except (OSError, ValueError, RuntimeError, TimeoutError, KeyError, TypeError, OverflowError):
             if overview:

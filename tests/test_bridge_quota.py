@@ -1,6 +1,8 @@
 """Test Google quota parsing and CLI selection without network calls."""
 import json
+import os
 from pathlib import Path
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -72,8 +74,12 @@ class GoogleQuotaTests(unittest.IsolatedAsyncioTestCase):
             for pool in ("p1", "p2")]
         rows = _parse_usage(json.dumps({"command": {"data": {"groups": groups}}}))
         with patch("ai_bridge.cli.load_agents", return_value=agents), patch(
-                "ai_bridge.quota.google_quota", AsyncMock(return_value=rows)):
+                "ai_bridge.quota.google_quota", AsyncMock(return_value=rows)) as read:
             cards = await quota_cards(overview=True)
+            self.assertEqual(read.await_count, 1)
+            agents["second"].profile_directory = Path("other")
+            await quota_cards(overview=True)
+            self.assertEqual(read.await_count, 3)
         lines = [line for card in cards for line in card["Lines"]]
         self.assertEqual(len({(r["Owner"], r["Pool"], r["Window"]) for r in lines}), 8)
         with tempfile.TemporaryDirectory() as root, patch("ai_bridge.budget.config_root", return_value=Path(root)), \
@@ -86,10 +92,46 @@ class GoogleQuotaTests(unittest.IsolatedAsyncioTestCase):
 
     async def query(self, version, output, code=0, stderr="", state="completed"):
         executable = str(Path.cwd() / "agy.exe")
-        runner = AsyncMock(side_effect=[(version, "", 0, "completed"), (output, stderr, code, state)])
+        runner = AsyncMock(side_effect=[(version, "", 0, "completed")] + [(output, stderr, code, state)] * 2)
         with patch("ai_bridge.quota.agent_env", return_value={}), patch("ai_bridge.quota.validate_workspace"), patch("ai_bridge.quota._run", runner):
             rows = await google_quota(provider(executable=executable))
         return rows, runner
+
+    @unittest.skipUnless(os.name == "nt", "Windows job gate")
+    async def test_windows_probe_captures_both_streams_and_bounds_runtime(self):
+        from ai_bridge.quota import _run
+        args = ["-I", "-S", "-c", "import sys; print('ok'); print('warning', file=sys.stderr)"]
+        out, err, code, state = await _run(sys.executable, args, Path.cwd(), os.environ.copy(), 5)
+        self.assertEqual((out.strip(), err.strip(), code, state), ("ok", "warning", 0, "completed"))
+        args[-1] = "import time; time.sleep(30)"
+        result = await _run(sys.executable, args, Path.cwd(), os.environ.copy(), .3)
+        self.assertEqual(result[-1], "timed_out")
+
+    async def test_transient_failures_recover_within_stage_budgets(self):
+        ok = (envelope([{"name": "Weekly", "remaining_fraction": 0}]), "", 0, "completed")
+        for failure in [("", "mkdir private already exists", 1, "completed"),
+                        ("", "", -1, "timed_out"), ("", "", 0, "completed"), ('{"command":', "", 0, "completed")]:
+            runner = AsyncMock(side_effect=[PermissionError("private"), ("1.5.28", "", 0, "completed"), failure, ok])
+            with patch("ai_bridge.quota.agent_env", return_value={}), patch("ai_bridge.quota.validate_workspace"), \
+                    patch("ai_bridge.quota._run", runner), patch("ai_bridge.quota.asyncio.sleep", AsyncMock()):
+                rows = await google_quota(provider(executable=str(Path.cwd() / "agy.exe")))
+            self.assertEqual(rows[0]["remaining"], 0)
+            self.assertEqual([call.args[1] for call in runner.await_args_list],
+                             [["--version"]] * 2 + [["usage", "--json"]] * 2)
+            self.assertLessEqual(runner.await_args_list[1].args[-1], 5)
+            self.assertLessEqual(runner.await_args_list[3].args[-1], 12)
+
+    async def test_retry_limit_and_permanent_failures(self):
+        rows, runner = await self.query("1.5.28", "", 1, "mkdir private already exists")
+        self.assertEqual(runner.await_count, 3)
+        self.assertIn("目錄", rows[0]["note"])
+        self.assertNotIn("private", str(rows))
+        self.assertIsNone(rows[0]["remaining"])
+        for version, diagnostic in [("1.5.28", "not authenticated, timeout"), ("1.5.28", "invalid configuration"),
+                                    ("1.5.3", "connection reset")]:
+            rows, runner = await self.query(version, "", 1, diagnostic)
+            self.assertEqual(runner.await_count, 2)
+            self.assertIsNone(rows[0]["remaining"])
 
     async def test_cleanup_error_does_not_replace_cli_result(self):
         with patch("ai_bridge.quota.tempfile.TemporaryDirectory") as temp:

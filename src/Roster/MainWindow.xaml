@@ -117,7 +117,7 @@
         <DataTemplate x:Key="QuotaLineTemplate">
           <Grid Margin="0,13,0,0">
             <Grid.ColumnDefinitions><ColumnDefinition Width="175"/><ColumnDefinition Width="*"/><ColumnDefinition Width="85"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13"/>
+            <TextBlock Text="{Binding DisplayLabel}" ToolTip="{Binding DisplayLabel}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13"/>
             <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BarValue, Mode=OneWay}" Visibility="{Binding Known, Converter={StaticResource VisibleWhenTrue}}" Height="7" VerticalAlignment="Center" Background="{x:Static roster:RosterTheme.Mist}" Foreground="{Binding Color}" BorderThickness="0"/>
             <TextBlock Grid.Column="2" Text="{Binding Percent}" FontWeight="SemiBold" FontSize="15" Foreground="{Binding Color}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
             <Button Grid.Column="3" Content="{Binding ResetText}" IsEnabled="{Binding Editable}" ToolTip="編輯預計重置時間" Foreground="{x:Static roster:RosterTheme.Primary}" Padding="10,6" FontSize="13" Margin="16,0,0,0" MinWidth="154" VerticalAlignment="Center"/>
