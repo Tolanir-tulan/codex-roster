@@ -1,6 +1,9 @@
 """Codex exec with ChatGPT login and an explicit sandbox."""
+import json
 import os
+from datetime import datetime
 from pathlib import Path
+import re
 import sys
 
 from ._guard import reject_paths, windows_program_data
@@ -62,7 +65,7 @@ def validate_customizations(agent, workspace):
             break
 
 
-def command(model, mode, session, prompt):
+def command(model, mode, session, prompt, *, reasoning_effort=None):
     sandbox = "read-only" if mode == "read_only" else "workspace-write"
     config = [
         'cli_auth_credentials_store="file"', 'forced_login_method="chatgpt"',
@@ -75,6 +78,10 @@ def command(model, mode, session, prompt):
     ]
     if os.name == "nt":
         config.extend(('windows.sandbox="unelevated"', 'features.prefer_mxc=true'))
+    if reasoning_effort is not None:
+        if not isinstance(reasoning_effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", reasoning_effort):
+            raise ValueError("Invalid Codex reasoning effort")
+        config.append("model_reasoning_effort=" + json.dumps(reasoning_effort))
     args = ["exec", "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
             "--sandbox", sandbox]
     for value in config:
@@ -107,3 +114,65 @@ def parse(stdout):
     if not completed and not error:
         response = None
     return response, session, error
+
+
+def _rollout(home, session):
+    # A session is always supplied by the CLI or a bridge-owned resume.
+    if not home or not session or not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", session, re.I):
+        return None
+    files = list((home / "sessions").glob(f"????/??/??/rollout-*-{session}.jsonl"))
+    if len(files) == 1:
+        path = files[0]
+        if path.resolve() == path and path.is_file() and path.stat().st_nlink == 1:
+            return path
+    return None
+
+
+def resume_offset(home, session):
+    if not session:
+        return 0
+    try:
+        path = _rollout(home, session)
+        return path.stat().st_size if path else None
+    except (OSError, RuntimeError):
+        return None
+
+
+# CLI 0.178 adds a sequence number before the event type.
+_TURN_CONTEXT = re.compile(
+    rb'^\{\s*"timestamp"\s*:\s*"[^"]+"\s*,\s*(?:"ordinal"\s*:\s*\d+\s*,\s*)?"type"\s*:\s*"turn_context"\s*,'
+)
+
+
+def turn_metadata(home, session, offset, started):
+    """Use only fresh, unambiguous CLI turn_context metadata, never response text."""
+    if offset is None:
+        return {}
+    try:
+        path = _rollout(home, session)
+        if not path:
+            return {}
+        contexts = set()
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            for line in stream:
+                # Skip messages and tool output without decoding their contents.
+                if not _TURN_CONTEXT.match(line):
+                    continue
+                event = json.loads(line)
+                if event["type"] != "turn_context" or datetime.fromisoformat(event["timestamp"]).timestamp() < started:
+                    continue
+                data = event["payload"]
+                model = data.get("model")
+                effort = data.get("effort")
+                if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", model):
+                    return {}
+                if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", effort):
+                    effort = None
+                contexts.add((data.get("turn_id"), model, effort))
+        if len(contexts) == 1:
+            _, model, effort = contexts.pop()
+            return {"actual_model": model, "actual_reasoning_effort": effort, "actual_source": "turn_context"}
+    except (OSError, RuntimeError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
+        pass  # Missing telemetry must not change the provider outcome.
+    return {}

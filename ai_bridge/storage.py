@@ -49,10 +49,18 @@ class Store:
         return row
 
     def summary(self, row):
+        # Selection and runtime telemetry are separate, optional fields in
+        # the existing JSON records. Old jobs remain readable without a rewrite.
+        request = json.loads(row["request"])
         result = json.loads(row["result"] or "{}")
         hide_project = (result.get("error") or {}).get("field") == "working_directory"
         return {"task_id": row["id"], "agent_id": row["agent"], "project": None if hide_project else row["project"],
-                "task_name": json.loads(row["request"])["task_name"], "status": row["status"],
+                "task_name": request["task_name"], "status": row["status"],
+                "requested_model": request.get("requested_model"),
+                "requested_reasoning_effort": request.get("requested_reasoning_effort"),
+                "actual_model": result.get("actual_model"),
+                "actual_reasoning_effort": result.get("actual_reasoning_effort"),
+                "actual_source": result.get("actual_source"),
                 "created_at": row["created"], "started_at": row["started"],
                 "elapsed_seconds": round((row["ended"] or time.time()) - (row["started"] or row["created"]), 3),
                 "progress": row["progress"], "error": result.get("error")}

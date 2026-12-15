@@ -118,6 +118,9 @@ def main():
     for name in ("setup", "init", "doctor", "agents", "serve", "worker", "register-mcp", "routing", "save-routing", "quota-resets", "quota-reset", "budget-status", "budget-wake", "budget-wake-rest", "budget-ack", "budget-allow", "budget-reset"):
         sub.add_parser(name)
     sub.add_parser("quota").add_argument("--overview", action="store_true", help="Show profiles included in the Roster quota overview")
+    models = sub.add_parser("codex-models", help="Inspect or set the secondary Codex model and effort")
+    models.add_argument("--model")
+    models.add_argument("--reasoning-effort")
     for name in ("export-routing", "import-routing"):
         sub.add_parser(name).add_argument("path", type=Path)
     a = sub.add_parser("add-agent")
@@ -135,6 +138,8 @@ def main():
     a.add_argument("--mode", choices=["read_only", "workspace_write"], default="read_only")
     a.add_argument("--timeout", type=int)
     a.add_argument("--context-file", action="append")
+    a.add_argument("--model")
+    a.add_argument("--reasoning-effort")
     a = sub.add_parser("history")
     for key in ("project", "agent-id", "status"):
         a.add_argument("--" + key)
@@ -168,6 +173,9 @@ def main():
             return await page(sys.stdin.buffer.read(65537) if cmd == "save-routing" else None)
         if cmd == "quota":
             return await quota_cards(overview=args.overview)
+        if cmd == "codex-models":
+            from .codex_models import page
+            return await page(args.model, args.reasoning_effort)
         if cmd == "add-agent":
             return {"agent_id": add_agent(args.id, args.provider, args.executable).id}
         if cmd == "auth":
@@ -196,7 +204,8 @@ def main():
             return await m.list_agents()
         if cmd == "run":
             return await m.submit_task(args.agent_id, args.prompt, str(Path(args.cwd).resolve()), args.name,
-                                       args.mode, timeout=args.timeout, context_files=args.context_file)
+                                       args.mode, timeout=args.timeout, context_files=args.context_file,
+                                       model=args.model, reasoning_effort=args.reasoning_effort)
         if cmd == "history":
             return await m.list_tasks(args.agent_id, args.project, args.status)
         if cmd == "wait":
@@ -210,6 +219,11 @@ def main():
         value = asyncio.run(run())
         if isinstance(value, int):
             return value
+        if args.cmd == "codex-models":
+            # WPF reads bounded UTF-8. Escaping 100 CJK task titles can exceed that limit.
+            data = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            sys.stdout.buffer.write(data.encode("utf-8") + b"\n")
+            return 0
         if value is not None:
             print(json.dumps(value, indent=2, ensure_ascii=True))
         return 0

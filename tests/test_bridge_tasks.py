@@ -25,6 +25,8 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.env.stop)
         profile_manager.init_config()
         self.manager = task_manager.Manager()
+        self.select = self.enterContext(patch.object(task_manager.codex_models, "resolve_selection",
+                                                     AsyncMock(return_value=(None, None))))
         self.release = asyncio.Event()
         self.started = []
         self.commands = []
@@ -52,8 +54,8 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         except asyncio.CancelledError:
             pass
 
-    def build(self, agent, mode, session, prompt, *, routed_model=None):
-        self.commands.append((agent.id, mode, session, prompt))
+    def build(self, agent, mode, session, prompt, *, routed_model=None, reasoning_effort=None):
+        self.commands.append((agent.id, mode, session, prompt, routed_model, reasoning_effort))
         return [agent.id, mode], None
 
     async def fake_run(self, argv, cwd, env, stdin, timeout, cancelled, progress):
@@ -149,6 +151,45 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await call(self.manager, "list_tasks", {}), [])
         with self.assertRaises(ValueError):
             await call(self.manager, "list_tasks", {"unknown": "x"})
+
+    async def test_selection_survives_resume_and_observation_never_uses_the_request(self):
+        self.release.set()
+        self.select.return_value = ("gpt-6.3-astra", "ultra")
+        params = dict(agent_id="codex-secondary", prompt="test", working_directory=str(self.project),
+                      task_name="dispatch", execution_mode="read_only", model="gpt-6.3-astra", reasoning_effort="ultra")
+        queued = await call(self.manager, "submit_task", params)
+        self.assertEqual(queued["requested_model"], "gpt-6.3-astra")
+        first = queued["task_id"]
+        state = await self.manager.wait_for_task(first, 3)
+        self.assertEqual(state["status"], "completed", state)
+        self.assertEqual(self.commands[-1][-2:], ("gpt-6.3-astra", "ultra"))
+        self.assertIsNone(state["actual_model"])
+        result = await self.manager.get_task_result(first)
+        self.assertIsNone(result["actual_reasoning_effort"])
+        self.assertIsNone(result["actual_source"])
+        self.assertEqual(self.manager.store.listing()[0]["requested_reasoning_effort"], "ultra")
+        observed = dict(actual_model="gpt-6.2-sol", actual_reasoning_effort="high", actual_source="turn_context")
+        with patch.object(task_manager.providers.codex, "turn_metadata", return_value=observed):
+            follow = await self.manager.send_message("codex-secondary", result["session_id"], "again")
+            self.assertEqual(self.select.await_args.args[1:], ("gpt-6.3-astra", "ultra"))
+            state = await self.manager.wait_for_task(follow["task_id"], 3)
+        self.assertEqual(state["requested_model"], "gpt-6.3-astra")
+        self.assertEqual(state["actual_model"], "gpt-6.2-sol")
+        self.assertEqual(task_manager.Manager().store.listing()[0]["actual_source"], "turn_context")
+        with self.assertRaises(ValueError):
+            await call(self.manager, "submit_task", dict(params, agent_id="antigravity"))
+        with self.assertRaises(ValueError):
+            await call(self.manager, "submit_task", dict(params, model=12))
+
+    async def test_legacy_tasks_have_no_inferred_runtime_fields(self):
+        store = self.manager.store
+        ident = store.add(dict(agent_id="codex-secondary", task_name="old", working_directory=str(self.project),
+                               routed_model="legacy"))
+        self.assertTrue(store.claim(ident))
+        store.finish(ident, "completed", {"model": "legacy", "final_response": "gpt-6.3-astra"})
+        result = await self.manager.get_task_result(ident)
+        self.assertIsNone(result["actual_model"])
+        self.assertIsNone(result["requested_model"])
 
 
 class StdioTests(unittest.TestCase):

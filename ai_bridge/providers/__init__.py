@@ -34,16 +34,22 @@ def _executable(agent):
     return [str(executable)]
 
 
-def build_command(agent, mode: str, session_id: str | None, prompt: str, *, routed_model=None):
+def build_command(agent, mode: str, session_id: str | None, prompt: str, *, routed_model=None, reasoning_effort=None):
     adapter = _PROVIDERS[agent.provider]
     if mode not in adapter.MODES:
         raise ValueError(f"{agent.provider} does not support {mode}")
     if session_id is not None and not _SESSION.fullmatch(session_id):
         raise ValueError("The provider session ID must be a UUID")
     model = routed_model or agent.model
+    if adapter is codex and routed_model == "automatic":
+        model = None
+    if reasoning_effort is not None and adapter is not codex:
+        raise ValueError("Reasoning effort requires Codex")
     if model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. /:-]{0,127}", model):
         raise ValueError("Invalid model name")
-    if adapter is antigravity and routed_model == antigravity.NEON_ORCHESTRATOR:
+    if adapter is codex:
+        args, stdin = adapter.command(model, mode, session_id, prompt, reasoning_effort=reasoning_effort)
+    elif adapter is antigravity and routed_model == antigravity.NEON_ORCHESTRATOR:
         args, stdin = adapter.command(model, mode, session_id, prompt, planner=antigravity.NEON_PLANNER_NAME)
     else:
         args, stdin = adapter.command(model, mode, session_id, prompt)

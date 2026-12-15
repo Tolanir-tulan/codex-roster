@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from ai_bridge.profile_manager import Agent
-from ai_bridge.providers import build_command, command_env, inspect_agent, parse_result, validate_workspace
+from ai_bridge.providers import build_command, codex, command_env, inspect_agent, parse_result, validate_workspace
 
 
 SESSION = "019c7714-3b77-74d1-9866-e1f484aae2ab"
@@ -22,6 +22,53 @@ def jsonl(*events):
 
 
 class ProviderTests(unittest.TestCase):
+    def test_codex_selection_and_automatic_override_agent_default(self):
+        profile = Agent("codex-secondary", "Secondary", "codex", "codex.exe", model="legacy")
+        for session in (None, SESSION):
+            command, _ = build_command(profile, "read_only", session, PROMPT, routed_model="gpt-6.3-astra",
+                                       reasoning_effort="ultra")
+            self.assertEqual(command[command.index("--model") + 1], "gpt-6.3-astra")
+            self.assertEqual(command[command.index('model_reasoning_effort="ultra"') - 1], "-c")
+            self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
+            automatic, _ = build_command(profile, "read_only", session, PROMPT, routed_model="automatic")
+            self.assertNotIn("--model", automatic)
+            self.assertFalse(any("model_reasoning_effort" in arg for arg in automatic))
+        with self.assertRaises(ValueError):
+            build_command(profile, "read_only", None, PROMPT, reasoning_effort='x"')
+
+    def test_turn_metadata_only_from_current_bridge_session(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        path = root / "sessions" / "2026" / "12" / "15" / ("rollout-sample-" + SESSION + ".jsonl")
+        path.parent.mkdir(parents=True)
+        def append(kind="turn_context", **data):
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(dict(timestamp="2026-12-15T01:30:00Z", type=kind, payload=data)) + "\n")
+        append(model="old", effort="low")
+        offset = codex.resume_offset(root, SESSION)
+        append("response_item", model="fake", effort="ultra")
+        self.assertEqual(codex.turn_metadata(root, SESSION, offset, 0), {})
+        append(model="gpt-6.3-astra", effort="ultra")
+        self.assertEqual(codex.turn_metadata(root, SESSION, offset, 0),
+                         dict(actual_model="gpt-6.3-astra", actual_reasoning_effort="ultra", actual_source="turn_context"))
+        self.assertEqual(codex.turn_metadata(root, SESSION, offset, 2000000000), {})
+        self.assertEqual(codex.turn_metadata(root, SESSION, 0, 0), {})
+        offset = codex.resume_offset(root, SESSION)
+        append(model=None)
+        self.assertEqual(codex.turn_metadata(root, SESSION, offset, 0), {})
+        self.assertEqual(codex.turn_metadata(root, "../" + SESSION, offset, 0), {})
+
+    def test_turn_context_with_cli_0178_ordinal(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        log = home / "sessions" / "2026" / "12" / "15" / ("rollout-test-" + SESSION + ".jsonl")
+        log.parent.mkdir(parents=True)
+        context = dict(timestamp="2026-12-15T01:30:00Z", ordinal=5, type="turn_context",
+                       payload=dict(turn_id="this-turn", model="gpt-6.3-astra", effort="ultra"))
+        noise = dict(timestamp=context["timestamp"], ordinal=4, type="response_item",
+                     payload=dict(type="turn_context", model="fake"))
+        log.write_text("\n".join(json.dumps(row, separators=(",", ":")) for row in (noise, context)))
+        self.assertEqual(codex.turn_metadata(home, SESSION, 0, 0),
+                         dict(actual_model="gpt-6.3-astra", actual_reasoning_effort="ultra", actual_source="turn_context"))
+
     def test_codex_resume_keeps_restrictions_and_pipes_prompt(self):
         command, stdin = build_command(agent("codex"), "workspace_write", SESSION, PROMPT)
         self.assertEqual(command[-3:], ["resume", SESSION, "-"])

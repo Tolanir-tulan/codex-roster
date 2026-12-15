@@ -26,6 +26,8 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(os.environ, AI_BRIDGE_HOME=str(self.project.parent / "state")))
         profile_manager.init_config()
         self.manager = task_manager.Manager()
+        self.select = self.enterContext(patch.object(task_manager.codex_models, "resolve_selection",
+                                                     AsyncMock(return_value=(None, None))))
         self.data = {"ImageOptions": [{"Id": "primary:image"}, {"Id": "antigravity:image"}],
                      "Sources": [{"Id": k, "Name": k, "Available": True} for k in (AGY, CODEX, routing.PRIMARY)],
                      "models": {AGY: "gpt-5.1", CODEX: None},
@@ -153,6 +155,25 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await routing.resolve("gpt", AGY)
         self.assertEqual((await routing.resolve("gpt", routing.PRIMARY))["action"], "primary")
+
+    async def test_secondary_gpt_model_preview_queue_and_rejection_elsewhere(self):
+        self.select.return_value = ("gpt-6.3-astra", "ultra")
+        request = dict(kind="gpt", target=CODEX, model="gpt-6.3-astra", reasoning_effort="ultra")
+        preview = await call(self.manager, "route_task", request)
+        self.assertEqual(preview["model"], request["model"])
+        self.assertEqual(preview["requested_reasoning_effort"], "ultra")
+        self.assertNotIn("actual_model", preview)
+        info = {"available": True, "modes": ["read_only"], "authentication": "authenticated"}
+        with patch.object(task_manager.providers, "inspect_agent", AsyncMock(return_value=info)), \
+                patch.object(task_manager, "ensure_worker", AsyncMock()):
+            queue = await call(self.manager, "route_task", dict(request, prompt="test", working_directory=str(self.project)))
+        self.assertEqual(queue["requested_model"], request["model"])
+        self.assertEqual(self.select.await_args.args[1:], ("gpt-6.3-astra", "ultra"))
+        row = self.manager.store.row(queue["task_id"])
+        self.assertEqual(json.loads(row["request"])["routed_model"], request["model"])
+        for kind, target in [("gpt", AGY), ("gpt", routing.PRIMARY), ("image", "primary:image")]:
+            with self.assertRaisesRegex(ValueError, "codex-secondary:gpt"):
+                await call(self.manager, "route_task", dict(request, kind=kind, target=target))
 
     async def test_routed_model_reaches_worker_and_session_without_changing_profile(self):
         routing.save(self.settings)

@@ -62,6 +62,33 @@ namespace CodexAccountSwitcher
         public string Decision { get; set; }
         public string Error { get; set; }
     }
+    public sealed class CodexModelOption
+    {
+        public string model { get; set; }
+        public string displayName { get; set; }
+        public string[] efforts { get; set; }
+    }
+    public sealed class CodexModelTask
+    {
+        public string task_id { get; set; }
+        public string task_name { get; set; }
+        public string status { get; set; }
+        public string requested_model { get; set; }
+        public string requested_reasoning_effort { get; set; }
+        public string actual_model { get; set; }
+        public string actual_reasoning_effort { get; set; }
+        public string actual_source { get; set; }
+    }
+    public sealed class CodexModelResponse
+    {
+        public CodexModelOption[] models { get; set; }
+        public string model { get; set; }
+        public string reasoning_effort { get; set; }
+        public string reason { get; set; }
+        public bool available { get; set; }
+        public bool saved { get; set; }
+        public CodexModelTask[] tasks { get; set; }
+    }
     public sealed partial class MainView
     {
         private RoutingResponse routingData;
@@ -78,6 +105,13 @@ namespace CodexAccountSwitcher
         private readonly Dictionary<RoutingRule, TextBox> percentBoxes = new Dictionary<RoutingRule, TextBox>();
         private Button routingSave, routingAdd, addClaude, loginClaude;
         private bool routingBusy, routingDirty;
+        private const string AutoModel = "automatic";
+        private ComboBox codexModel, codexEffort;
+        private TextBlock codexModelNote;
+        private StackPanel codexTasks;
+        private Button toggleCodexTasks;
+        private CodexModelResponse codexOptions;
+        private bool bindingCodex, codexDirty;
 
         private void MarkRoutingChanged()
         {
@@ -168,6 +202,7 @@ namespace CodexAccountSwitcher
             var image = Field("預設圖片模型", routingImage);
             image.Margin = new Thickness(0, 14, 0, 0);
             defaults.Children.Add(image);
+            InitializeCodexModels(panel);
 
             var claude = new StackPanel();
             claude.Children.Add(Caption("獨立 Claude Code", 15, true));
@@ -238,6 +273,171 @@ namespace CodexAccountSwitcher
             routingRows = new StackPanel();
             panel.Children.Add(routingRows);
             routingSave.IsEnabled = routingAdd.IsEnabled = false;
+        }
+
+        private void InitializeCodexModels(StackPanel panel)
+        {
+            var body = new StackPanel();
+            panel.Children.Add(RoutingCard(body));
+            toggleCodexTasks = new Button { ToolTip = "使用上方的重新整理更新紀錄" };
+            codexTasks = new StackPanel { Visibility = Visibility.Collapsed };
+            toggleCodexTasks.Click += delegate {
+                codexTasks.Visibility = codexTasks.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                UpdateCodexTaskCount();
+            };
+            UpdateCodexTaskCount();
+            body.Children.Add(WithAction(Caption("副 Codex 文字任務", 16, true), toggleCodexTasks));
+            codexModel = new ComboBox { SelectedValuePath = "Id" };
+            codexEffort = new ComboBox { SelectedValuePath = "Id" };
+            var fields = Pair(Field("模型版本", codexModel), Field("推理強度", codexEffort));
+            fields.Margin = new Thickness(0, 9, 0, 6);
+            body.Children.Add(fields);
+            codexModelNote = Caption("");
+            body.Children.Add(codexModelNote);
+            body.Children.Add(codexTasks);
+            codexModel.SelectionChanged += delegate {
+                if (bindingCodex || codexModel.SelectedItem == null) return;
+                bindingCodex = true;
+                BindCodexEffort(null);
+                bindingCodex = false;
+                CodexSelectionChanged();
+            };
+            codexEffort.SelectionChanged += delegate { if (!bindingCodex) CodexSelectionChanged(); };
+        }
+
+        private static string ChoiceId(ComboBox control)
+        {
+            var item = control.SelectedItem as RoutingOption;
+            return item == null ? null : item.Id;
+        }
+
+        private void CodexSelectionChanged()
+        {
+            if (codexOptions == null) return;
+            codexDirty = ChoiceId(codexModel) != codexOptions.model || ChoiceId(codexEffort) != codexOptions.reasoning_effort;
+            routingStatus.Text = routingDirty || codexDirty ? "有尚未儲存的變更" : "已載入設定";
+            UpdateCodexNote();
+        }
+
+        private void UpdateCodexNote()
+        {
+            bool invalid = !CodexSelectionValid();
+            var note = invalid ? "目前無法確認這組模型與推理強度，請重新選擇或重新整理。" :
+                ChoiceId(codexModel) == AutoModel ? "Automatic 由 Codex 自動選擇模型與推理強度。" :
+                "僅套用至新文字任務。單次指定的模型與強度優先。";
+            codexModelNote.Text = String.IsNullOrWhiteSpace(codexOptions.reason) ? note : codexOptions.reason + " " + note;
+            codexModelNote.Foreground = invalid || !codexOptions.available ? RosterTheme.Warning : RosterTheme.Muted;
+        }
+
+        private bool CodexSelectionValid()
+        {
+            return new[] { codexModel, codexEffort }.All(c => c.SelectedItem is RoutingOption && ((RoutingOption)c.SelectedItem).Available);
+        }
+
+        private static void SelectCodexChoice(ComboBox control, List<RoutingOption> options, string id)
+        {
+            if (!String.IsNullOrEmpty(id) && options.All(o => o.Id != id))
+                options.Add(new RoutingOption { Id = id, Name = id, Available = false });
+            control.ItemsSource = options;
+            control.SelectedValue = id;
+        }
+
+        private void BindCodexEffort(string preferred)
+        {
+            string model = ChoiceId(codexModel);
+            var option = codexOptions.models.FirstOrDefault(m => m.model == model);
+            var choices = Choices(AutoModel, "Automatic").ToList();
+            if (option != null)
+                foreach (string effort in option.efforts)
+                    choices.Add(new RoutingOption { Id = effort, Name = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(effort), Available = true });
+            // Never substitute a different effort for an unavailable saved choice.
+            SelectCodexChoice(codexEffort, choices, preferred ?? (option != null && option.efforts.Contains("ultra") &&
+                model.EndsWith("-astra", StringComparison.Ordinal) ? "ultra" : AutoModel));
+            codexEffort.IsEnabled = option != null;
+        }
+
+        private void UpdateCodexTaskCount()
+        {
+            toggleCodexTasks.Content = "近期任務  " + codexTasks.Children.Count +
+                (codexTasks.Visibility == Visibility.Visible ? "  ▴" : "  ▾");
+            toggleCodexTasks.IsEnabled = codexTasks.Children.Count > 0;
+        }
+
+        private static string ModelReport(string model, string effort, string missing)
+        {
+            return (String.IsNullOrWhiteSpace(model) ? missing : model == AutoModel ? "Automatic" : model) + " · " +
+                (String.IsNullOrWhiteSpace(effort) ? missing : effort == AutoModel ? "Automatic" : effort);
+        }
+
+        internal void BindCodexModels(CodexModelResponse data, bool preserveDraft)
+        {
+            string model = preserveDraft ? ChoiceId(codexModel) : data.model;
+            string effort = preserveDraft ? ChoiceId(codexEffort) : data.reasoning_effort;
+            codexOptions = data;
+            if (!data.available || data.models == null) data.models = new CodexModelOption[0];
+            var choices = Choices(AutoModel, "Automatic").ToList();
+            foreach (var option in data.models)
+                choices.Add(new RoutingOption { Id = option.model, Name = option.displayName ?? option.model, Available = true });
+            bindingCodex = true;
+            try
+            {
+                SelectCodexChoice(codexModel, choices, model);
+                BindCodexEffort(effort);
+            }
+            finally { bindingCodex = false; }
+            codexDirty = preserveDraft && (model != data.model || effort != data.reasoning_effort);
+            UpdateCodexNote();
+            codexTasks.Children.Clear();
+            foreach (var task in data.tasks ?? new CodexModelTask[0])
+            {
+                var row = new StackPanel();
+                string id = task.task_id ?? "";
+                var title = Caption((task.task_name ?? "文字任務") + "  ·  " + id.Substring(0, Math.Min(id.Length, 8)) + "  ·  " + task.status, 13, true);
+                title.ToolTip = id;
+                row.Children.Add(title);
+                var requested = Caption("指定　" + ModelReport(task.requested_model, task.requested_reasoning_effort, "未指定"));
+                var actual = Caption("實際　" + ModelReport(task.actual_model, task.actual_reasoning_effort, "未回報"));
+                actual.ToolTip = task.actual_source;
+                row.Children.Add(Pair(requested, actual, 620));
+                codexTasks.Children.Add(new Border { Child = row, BorderBrush = RosterTheme.SoftGold,
+                    BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 9, 0, 0), Margin = new Thickness(0, 9, 0, 0) });
+            }
+            UpdateCodexTaskCount();
+        }
+
+        private async Task LoadCodexModels()
+        {
+            codexModelNote.Text = "正在查詢副帳號支援的模型…";
+            try
+            {
+                var data = demo ? new CodexModelResponse { model = AutoModel, reasoning_effort = AutoModel,
+                    reason = "示範模式未連線。"} : Json.Decode<CodexModelResponse>(await BridgeQuotaReader.CodexModelsAsync());
+                BindCodexModels(data, codexDirty);
+            }
+            catch
+            {
+                BindCodexModels(new CodexModelResponse { reason = "無法讀取副 Codex 設定，請確認 AI Bridge 已安裝並重新整理。",
+                    model = codexOptions == null ? null : codexOptions.model,
+                    reasoning_effort = codexOptions == null ? null : codexOptions.reasoning_effort }, codexDirty);
+            }
+        }
+
+        private async Task<bool> SaveCodexModels()
+        {
+            string model = ChoiceId(codexModel), effort = ChoiceId(codexEffort);
+            try
+            {
+                var data = Json.Decode<CodexModelResponse>(await BridgeQuotaReader.CodexModelsAsync(model, effort));
+                bool saved = data.saved && data.model == model && data.reasoning_effort == effort;
+                if (!saved)
+                {
+                    data.model = codexOptions.model;
+                    data.reasoning_effort = codexOptions.reasoning_effort;
+                }
+                BindCodexModels(data, !saved);
+                return saved;
+            }
+            catch { codexModelNote.Text = "無法確認副 Codex 設定，請重新整理後再試。"; return false; }
         }
 
         private void UpdateModelLabel()
@@ -391,7 +591,9 @@ namespace CodexAccountSwitcher
             routingStatus.Text = "正在讀取設定…";
             try
             {
+                var codexLoad = LoadCodexModels();
                 string raw = demo ? Json.Encode(DemoRouting()) : await BridgeQuotaReader.RoutingAsync("routing", null, CancellationToken.None);
+                await codexLoad;
                 var data = String.IsNullOrEmpty(raw) ? null : Json.Decode<RoutingResponse>(raw);
                 if (data == null || data.Settings == null || data.ImageOptions == null || data.Sources == null || data.Settings.Rules == null || data.Settings.Rules.Length > 32)
                 { routingStatus.Text = data != null && !String.IsNullOrEmpty(data.Error) ? data.Error : "無法讀取模型與規則，請確認 AI Bridge 已安裝。"; return; }
@@ -404,7 +606,7 @@ namespace CodexAccountSwitcher
                 }
                 BindRouting(data);
                 routingStatus.Text = !String.IsNullOrEmpty(data.Error) ? data.Error : demo ? "示範模式，變更不會寫入設定。" :
-                    routingDirty ? "有尚未儲存的變更" : "已載入設定";
+                    routingDirty || codexDirty ? "有尚未儲存的變更" : "已載入設定";
             }
             catch { routingStatus.Text = "無法讀取模型與規則，請稍後再試。"; }
             finally
@@ -584,17 +786,34 @@ namespace CodexAccountSwitcher
             { routingStatus.Text = "主、副 Codex 不能使用相同帳號。"; return; }
             var settings = new RoutingSettings { Image = (string)routingImage.SelectedValue, PrimaryProfile = primary, SecondaryProfile = secondary, Rules = routingRules.ToArray() };
             if (demo) { routingStatus.Text = "示範模式：設定未寫入。"; return; }
+            bool changedProfile = (routingData.Settings.SecondaryProfile ?? "") != secondary || (routingData.Settings.PrimaryProfile ?? "") != primary;
+            if (!changedProfile && codexDirty && !CodexSelectionValid())
+            { routingStatus.Text = "請確認副 Codex 的模型與推理強度。"; codexModel.BringIntoView(); return; }
             var content = Element<StackPanel>("RoutingContent");
             refreshRouting.IsEnabled = routingSave.IsEnabled = content.IsEnabled = false;
             routingBusy = true;
             routingStatus.Text = "正在儲存設定…";
             try
             {
-                string raw = await BridgeQuotaReader.RoutingAsync("save-routing", Json.Encode(settings), CancellationToken.None);
-                var data = String.IsNullOrEmpty(raw) ? null : Json.Decode<RoutingResponse>(raw);
-                if (data == null || !String.IsNullOrEmpty(data.Error)) { routingStatus.Text = data != null && !String.IsNullOrEmpty(data.Error) ? data.Error : "儲存失敗，請稍後再試。"; return; }
-                BindRouting(data);
-                routingDirty = false;
+                bool saveRules = routingDirty || !codexDirty;
+                if (saveRules)
+                {
+                    string raw = await BridgeQuotaReader.RoutingAsync("save-routing", Json.Encode(settings), CancellationToken.None);
+                    var data = String.IsNullOrEmpty(raw) ? null : Json.Decode<RoutingResponse>(raw);
+                    if (data == null || !String.IsNullOrEmpty(data.Error)) { routingStatus.Text = data != null && !String.IsNullOrEmpty(data.Error) ? data.Error : "儲存失敗，請稍後再試。"; return; }
+                    BindRouting(data);
+                    routingDirty = false;
+                }
+                if (changedProfile)
+                {
+                    await LoadCodexModels();
+                    if (codexDirty) { routingStatus.Text = "帳號與規則已儲存。請確認新帳號的模型與強度後再儲存。"; return; }
+                }
+                if (codexDirty && !await SaveCodexModels())
+                {
+                    routingStatus.Text = (saveRules ? "帳號與規則已儲存。" : "") + "副 Codex 模型設定未能確認，請檢查後重試。";
+                    return;
+                }
                 routingStatus.Text = "設定已儲存。";
             }
             catch { routingStatus.Text = "儲存失敗，請稍後再試。"; }

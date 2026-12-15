@@ -108,9 +108,24 @@ async def _read_quota(agent, include_sample):
         return _unknown("需要獨立的 Codex 設定檔"), None
     if not agent.executable:
         return _unknown("找不到 Codex 執行檔"), None
-    process = None
     try:
         before = profile_id(agent.profile_directory) if include_sample else ""
+
+        async def query(call):
+            return await call("account/rateLimits/read")
+
+        result = await app_server_query(agent, query, timeout=30)
+        after = profile_id(agent.profile_directory) if include_sample else ""
+        sample = _sample(result, before) if before and before == after else None
+        return _parse(result), sample
+    except (OSError, ValueError, TypeError, asyncio.TimeoutError, asyncio.LimitOverrunError):
+        return _unknown("無法取得用量，請確認 Codex 已登入並稍後重試"), None
+
+
+async def app_server_query(agent, query, *, timeout):
+    """Run a bounded sequence of read-only RPCs in a single isolated CLI."""
+    process = None
+    try:
         env = agent_env(agent)
         cwd = config_root() / "login"
         cwd.mkdir(parents=True, exist_ok=True)
@@ -145,15 +160,20 @@ async def _read_quota(agent, include_sample):
             if not isinstance(await response(1), dict):
                 raise ValueError("initialization failed")
             await send({"method": "initialized"})
-            await send({"id": 2, "method": "account/rateLimits/read"})
-            result = await response(2)
-            after = profile_id(agent.profile_directory) if include_sample else ""
-            sample = _sample(result, before) if before and before == after else None
-            return _parse(result), sample
+            sequence = 1
 
-        return await asyncio.wait_for(exchange(), timeout=30)
-    except (OSError, ValueError, TypeError, asyncio.TimeoutError, asyncio.LimitOverrunError):
-        return _unknown("無法取得用量，請確認 Codex 已登入並稍後重試"), None
+            async def call(method, params=None):
+                nonlocal sequence
+                sequence += 1
+                request = {"id": sequence, "method": method}
+                if params is not None:
+                    request["params"] = params
+                await send(request)
+                return await response(sequence)
+
+            return await query(call)
+
+        return await asyncio.wait_for(exchange(), timeout=timeout)
     finally:
         if process is not None:
             if process.returncode is None:

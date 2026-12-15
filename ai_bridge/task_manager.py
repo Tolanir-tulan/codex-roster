@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import providers, workspace
+from . import codex_models, providers, workspace
 from .process_manager import run_process
 from .profile_manager import agent_env, config_root, load_agents, worktree_root
 from .security import private_file, redact
@@ -19,6 +19,14 @@ from .storage import Store, TERMINAL
 
 
 _DIRECTORY_ERROR = "Cannot access working_directory. Choose an existing directory the bridge can read."
+_SELECTION_ERROR = "Model and reasoning_effort require a delegated codex-secondary:gpt task"
+
+
+async def _selection(agent, model, effort):
+    if agent.provider != "codex":
+        raise ValueError(_SELECTION_ERROR)
+    model, effort = await codex_models.resolve_selection(agent, model, effort)
+    return {"requested_model": model, "requested_reasoning_effort": effort}
 
 
 def _needs_directory_probe(agent, mode):
@@ -148,11 +156,18 @@ class Manager:
         return await asyncio.gather(*(describe(a) for a in load_agents().values()))
 
     async def route_task(self, kind, target=None, prompt=None, working_directory=None, task_name=None,
-                         execution_mode="read_only", context_files=None, timeout=None, task_fit="general"):
+                         execution_mode="read_only", context_files=None, timeout=None, task_fit="general",
+                         model=None, reasoning_effort=None):
         from .routing import resolve
         route = await resolve(kind, target, execution_mode, task_fit)
         profile = route.pop("_profile", None)
+        secondary = route["action"] == "delegate" and route.get("target") == "codex-secondary:gpt"
+        if not secondary and (model is not None or reasoning_effort is not None):
+            raise ValueError(_SELECTION_ERROR)
         if prompt is None or route["action"] != "delegate":
+            if secondary:
+                route.update(await _selection(load_agents()[route["agent_id"]], model, reasoning_effort))
+                route["model"] = route["requested_model"]
             return route
         if not working_directory or not prompt.strip():
             raise ValueError("Provide a prompt and an absolute working_directory for delegation")
@@ -165,11 +180,15 @@ class Manager:
                       "for the primary Codex to review and integrate, plus relevant validation steps.\n\n" + prompt)
         queued = await self.submit_task(route["agent_id"], prompt, working_directory, task_name or "Roster " + kind,
                                         execution_mode, timeout=timeout, context_files=context_files,
-                                        routed_model=route.get("model"), routed_profile=profile)
+                                        routed_model=route.get("model"), routed_profile=profile,
+                                        route_target=route.get("target"), model=model, reasoning_effort=reasoning_effort)
+        if secondary:
+            route["model"] = queued["requested_model"]
         return {**route, **queued}
 
     async def submit_task(self, agent_id, prompt, working_directory, task_name, execution_mode,
-                          session_id=None, timeout=None, context_files=None, *, routed_model=None, routed_profile=None):
+                          session_id=None, timeout=None, context_files=None, *, routed_model=None, routed_profile=None,
+                          route_target=None, model=None, reasoning_effort=None):
         agent = load_agents().get(agent_id)
         if agent is None or not agent.enabled:
             raise ValueError("Unknown or disabled agent")
@@ -212,22 +231,39 @@ class Manager:
             old = self.store.previous(agent_id, session_id)
             routed_model = old.get("routed_model")
             routed_profile = old.get("routed_profile")
+            route_target = old.get("route_target")
             if (execution_mode != "read_only" or old["execution_mode"] != execution_mode or
                     old["working_directory"] != str(p) or old["identity"] != identity(agent)):
                 raise ValueError("Resume requires the original read-only workspace and unchanged agent profile")
+        selection = {}
+        secondary = (route_target == "codex-secondary:gpt" or
+                     (route_target is None and agent_id == "codex-secondary" and agent.provider == "codex"))
+        if secondary:
+            # A follow-up inherits the submitted choice, not settings that
+            # might have changed since then. Pre-selection sessions used agent.model.
+            if session_id is not None and model is None:
+                model = old.get("requested_model", agent.model) or "automatic"
+                if reasoning_effort is None:
+                    reasoning_effort = old.get("requested_reasoning_effort") or "automatic"
+            selection = await _selection(agent, model, reasoning_effort)
+            # A pre-upgrade worker rejects nonempty routed_model for Codex.
+            # Fail closed there instead of silently running an unconfigured job.
+            routed_model = selection["requested_model"] or "automatic"
+        elif model is not None or reasoning_effort is not None:
+            raise ValueError(_SELECTION_ERROR)
         from .routing import check_worker_budget
         await check_worker_budget(agent, refresh=False)
         request = dict(agent_id=agent_id, prompt=redact(prompt), working_directory=str(p), task_name=redact(task_name),
                        execution_mode=execution_mode, session_id=session_id, timeout=timeout,
                        context_files=paths, identity=identity(agent), routed_model=routed_model,
-                       routed_profile=routed_profile)
+                       routed_profile=routed_profile, route_target=route_target, **selection)
         ident = self.store.add(request)
         try:
             await ensure_worker(self.root)
         except Exception:
             self.store.cancel(ident)
             raise
-        return {"task_id": ident}
+        return {"task_id": ident, **selection}
 
     async def send_message(self, agent_id, session_id, message):
         old = self.store.previous(agent_id, session_id)
@@ -305,7 +341,12 @@ async def execute(store, root, ident, req):
             raise ValueError("Agent configuration changed after submission")
         if req.get("routed_model"):
             model = req["routed_model"]
-            if agent.provider == "claude":
+            if agent.provider == "codex":
+                if ("requested_model" not in req or model != (req["requested_model"] or "automatic")
+                        or not (req.get("route_target") == "codex-secondary:gpt"
+                                or (req.get("route_target") is None and agent.id == "codex-secondary"))):
+                    raise ValueError("Invalid routed Codex model")
+            elif agent.provider == "claude":
                 if model not in providers.claude.MODELS:
                     raise ValueError("Invalid routed Claude Code model")
             elif agent.provider != "antigravity" or not (model.startswith("gpt-") or model in (
@@ -350,7 +391,9 @@ async def execute(store, root, ident, req):
                 raise ValueError("The assigned Codex account changed. Check the profile in Roster.")
         from .routing import check_worker_budget
         await check_worker_budget(agent, refresh=True)
-        argv, stdin = providers.build_command(agent, mode, req["session_id"], prompt, routed_model=req.get("routed_model"))
+        argv, stdin = providers.build_command(agent, mode, req["session_id"], prompt,
+                                              routed_model=req.get("routed_model"),
+                                              reasoning_effort=req.get("requested_reasoning_effort"))
         env = providers.command_env(agent, mode, agent_env(agent))
         async def cancelled():
             return bool(store.row(ident)["cancel"])
@@ -378,6 +421,10 @@ async def execute(store, root, ident, req):
                 store.progress(ident, f"{note} ({count} characters received)")
                 last = time.monotonic()
         store.progress(ident, "Provider process starting")
+        is_codex = agent.provider == "codex"
+        if is_codex:
+            offset = await asyncio.to_thread(providers.codex.resume_offset, agent.profile_directory, req["session_id"])
+            started = time.time()
         out, err, code, state = await run_process(argv, cwd, env, stdin, req["timeout"], cancelled, progress)
         result["exit_code"] = code
         if agent.provider_options.get("save_diagnostics") is True:
@@ -393,6 +440,11 @@ async def execute(store, root, ident, req):
                 state = "failed"
         else:
             result["error"] = {"kind": state, "message": "Provider execution " + state}
+        if is_codex:
+            session = result.get("session_id") if "session_id" in result else providers.codex.parse(out)[1]
+            if session and (not req["session_id"] or session == req["session_id"]):
+                result.update(await asyncio.to_thread(providers.codex.turn_metadata, agent.profile_directory,
+                                                      session, offset, started))
     except Exception as exc:
         state = "failed"
         kind = "permission_denied" if isinstance(exc, PermissionError) else phase

@@ -100,6 +100,19 @@ namespace CodexAccountSwitcher
             return Task.Run(() => Read(command, input, token), token);
         }
 
+        internal static Task<string> CodexModelsAsync(string model = null, string effort = null)
+        {
+            string command = "codex-models";
+            if (model != null || effort != null)
+            {
+                const string token = @"\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z";
+                if (!Regex.IsMatch(model ?? "", token) || !Regex.IsMatch(effort ?? "", token))
+                    throw new ArgumentException("Invalid model or effort");
+                command += " --model " + model + " --reasoning-effort " + effort;
+            }
+            return Task.Run(() => Read(command, null, CancellationToken.None));
+        }
+
         private static string Read(string command, string input, CancellationToken token)
         {
             try
