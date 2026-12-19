@@ -97,6 +97,14 @@ class GoogleQuotaTests(unittest.IsolatedAsyncioTestCase):
             rows = await google_quota(provider(executable=executable))
         return rows, runner
 
+    async def test_antigravity_version_and_usage_skip_background_updater(self):
+        raw = envelope([{"name": "Weekly", "remaining_fraction": 0.67}])
+        rows, runner = await self.query("1.5.28", raw)
+        self.assertEqual(rows[0]["remaining"], 67)
+        self.assertEqual([call.args[1] for call in runner.await_args_list], [["--version"], ["usage", "--json"]])
+        for call in runner.await_args_list:
+            self.assertEqual(call.args[3].get("AGY_CLI_DISABLE_AUTO_UPDATE"), "true")
+
     @unittest.skipUnless(os.name == "nt", "Windows job gate")
     async def test_windows_probe_captures_both_streams_and_bounds_runtime(self):
         from ai_bridge.quota import _run

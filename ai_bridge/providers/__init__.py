@@ -67,7 +67,11 @@ def command_env(agent, mode: str, env: dict[str, str]) -> dict[str, str]:
                                   "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_VERTEX_BASE_URL",
                                   "GOOGLE_GEMINI_BASE_URL", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID",
                                   "GOOGLE_CLOUD_LOCATION", "NODE_OPTIONS"}}
-    if agent.provider == "gemini":
+    if agent.provider == "antigravity":
+        # agy 1.5.28 checks for literal "true" before spawning --bg-updater,
+        # which can open its own Windows console. Interactive login uses agent_env directly.
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    elif agent.provider == "gemini":
         settings = Path(gemini.__file__).with_name("gemini-settings.json")
         if not settings.is_file():
             raise ValueError("Gemini's restricted system settings are missing")
