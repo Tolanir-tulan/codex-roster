@@ -121,6 +121,9 @@ def main():
     models = sub.add_parser("codex-models", help="Inspect or set the secondary Codex model and effort")
     models.add_argument("--model")
     models.add_argument("--reasoning-effort")
+    models.add_argument("--settings-only", action="store_true")
+    tasks = sub.add_parser("roster-tasks", help="Read recent Bridge tasks without starting a worker")
+    tasks.add_argument("--cancel", metavar="TASK_ID")
     for name in ("export-routing", "import-routing"):
         sub.add_parser(name).add_argument("path", type=Path)
     a = sub.add_parser("add-agent")
@@ -175,7 +178,7 @@ def main():
             return await quota_cards(overview=args.overview)
         if cmd == "codex-models":
             from .codex_models import page
-            return await page(args.model, args.reasoning_effort)
+            return await page(args.model, args.reasoning_effort, include_tasks=not args.settings_only)
         if cmd == "add-agent":
             return {"agent_id": add_agent(args.id, args.provider, args.executable).id}
         if cmd == "auth":
@@ -198,6 +201,10 @@ def main():
             from .portable import export_preferences, import_preferences
             return (export_preferences if cmd == "export-routing" else import_preferences)(args.path)
         m = Manager()
+        if cmd == "roster-tasks":
+            # Neither polling nor requesting cancellation should recover a stopped worker.
+            from .roster_tasks import snapshot
+            return await snapshot(m, args.cancel)
         if m.store.pending() or m.store.listing(status="running", limit=1):
             await ensure_worker(m.root)
         if cmd in ("doctor", "agents"):
@@ -219,7 +226,7 @@ def main():
         value = asyncio.run(run())
         if isinstance(value, int):
             return value
-        if args.cmd == "codex-models":
+        if args.cmd in ("codex-models", "roster-tasks"):
             # WPF reads bounded UTF-8. Escaping 100 CJK task titles can exceed that limit.
             data = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
             sys.stdout.buffer.write(data.encode("utf-8") + b"\n")

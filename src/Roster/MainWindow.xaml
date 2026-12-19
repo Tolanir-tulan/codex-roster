@@ -101,7 +101,7 @@
         <StackPanel>
           <Image x:Name="RosterLogo" Width="142" Height="142" Margin="0,0,0,18" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="Codex Roster"/>
           <Button x:Name="AccountsNav" Content="我的帳號" Background="{x:Static roster:RosterTheme.Primary}" Foreground="White" BorderThickness="0" Padding="14,13" FontWeight="SemiBold"/>
-          <Button x:Name="RoutingNav" Content="模型與規則" Background="Transparent" BorderThickness="0" Padding="14,13" Margin="0,5,0,0" FontWeight="SemiBold"/>
+          <Button x:Name="RoutingNav" Content="模型、規則與任務" Background="Transparent" BorderThickness="0" Padding="14,13" Margin="0,5,0,0" FontWeight="SemiBold"/>
           <TextBlock x:Name="AccountCount" Text="0 個已儲存帳號" Foreground="{x:Static roster:RosterTheme.Muted}" Margin="14,14,0,0" FontSize="12"/>
         </StackPanel>
         <StackPanel Grid.Row="2">
@@ -367,16 +367,19 @@
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
       <DockPanel Margin="0,0,10,16">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-          <Button x:Name="RoutingRefresh" Content="重新整理" ToolTip="更新模型與額度，保留未儲存的變更" Margin="8,0"/>
+          <Button x:Name="RoutingRefresh" Content="重新整理" ToolTip="更新模型、額度與任務，保留未儲存的變更" Margin="8,0"/>
           <Button x:Name="RoutingSave" Content="儲存設定" Background="{x:Static roster:RosterTheme.Primary}" BorderBrush="{x:Static roster:RosterTheme.Primary}" Foreground="White" Padding="18,8"/>
         </StackPanel>
         <StackPanel>
-          <TextBlock Text="模型與規則" FontSize="23" FontWeight="SemiBold"/>
+          <TextBlock Text="模型、規則與任務" TextWrapping="Wrap" FontSize="23" FontWeight="SemiBold"/>
           <TextBlock x:Name="RoutingStatus" Foreground="{x:Static roster:RosterTheme.Muted}" TextWrapping="Wrap" FontSize="13" Margin="0,4,0,0"/>
         </StackPanel>
       </DockPanel>
       <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel x:Name="RoutingContent" Margin="0,0,10,12"/>
+        <StackPanel Margin="0,0,10,12">
+          <StackPanel x:Name="BridgeTaskPanel"/>
+          <StackPanel x:Name="RoutingContent"/>
+        </StackPanel>
       </ScrollViewer>
     </Grid>
   </Grid>

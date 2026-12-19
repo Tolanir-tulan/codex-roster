@@ -100,9 +100,17 @@ namespace CodexAccountSwitcher
             return Task.Run(() => Read(command, input, token), token);
         }
 
+        internal static Task<string> RosterTasksAsync(CancellationToken token, string cancelId = null)
+        {
+            if (cancelId != null && !Regex.IsMatch(cancelId, @"\A[0-9a-f]{32}\z"))
+                throw new ArgumentException("Invalid task ID");
+            string command = cancelId == null ? "roster-tasks" : "roster-tasks --cancel " + cancelId;
+            return Task.Run(() => Read(command, null, token), token);
+        }
+
         internal static Task<string> CodexModelsAsync(string model = null, string effort = null)
         {
-            string command = "codex-models";
+            string command = "codex-models --settings-only";
             if (model != null || effort != null)
             {
                 const string token = @"\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z";

@@ -120,7 +120,7 @@ async def resolve_selection(agent, model=None, reasoning_effort=None):
     return _validate(models, model, reasoning_effort, reason)
 
 
-async def page(model=None, reasoning_effort=None):
+async def page(model=None, reasoning_effort=None, *, include_tasks=True):
     from . import roles, routing
 
     agents = load_agents()
@@ -143,6 +143,8 @@ async def page(model=None, reasoning_effort=None):
         reason = str(exc)
     fields = ("task_id", "task_name", "status", "requested_model", "requested_reasoning_effort",
               "actual_model", "actual_reasoning_effort", "actual_source")
-    tasks = [{k: row.get(k) for k in fields} for row in Store(config_root()).listing(agent_id=key)]
+    tasks = []
+    if include_tasks:
+        tasks = [{k: row.get(k) for k in fields} for row in Store(config_root()).listing(agent_id=key)]
     return dict(models=models, model=model, reasoning_effort=reasoning_effort, reason=reason,
                 available=bool(models), saved=saved, tasks=tasks)

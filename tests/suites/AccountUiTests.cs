@@ -200,7 +200,7 @@ namespace CodexAccountSwitcher
                 }
                 finally { view.Window.Close(); }
             });
-            test("Routing validates secondary model choices and separates reported execution from requests", delegate
+            test("Routing validates secondary model choices and keeps draft selections", delegate
             {
                 var view = new MainView(true);
                 try
@@ -209,28 +209,16 @@ namespace CodexAccountSwitcher
                     Func<string, object> field = name => typeof(MainView).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
                     var model = (ComboBox)field("codexModel");
                     var effort = (ComboBox)field("codexEffort");
-                    var tasks = (StackPanel)field("codexTasks");
                     const string astra = "gpt-6.3-astra", luna = "gpt-6-luna";
                     var response = Json.Decode<CodexModelResponse>(Json.Encode(new {
                         model = astra, reasoning_effort = "ultra", available = true,
                         models = new[] {
                             new { model = astra, displayName = "GPT-6.3 Astra", efforts = new[] { "medium", "ultra" } },
                             new { model = luna, displayName = "GPT-6 Luna", efforts = new[] { "low", "max" } }
-                        },
-                        tasks = new[] {
-                            new { task_id = "1", requested_model = astra, requested_reasoning_effort = "ultra", actual_model = luna, actual_reasoning_effort = "low" },
-                            new { task_id = "2", requested_model = astra, requested_reasoning_effort = "ultra", actual_model = (string)null, actual_reasoning_effort = (string)null }
                         }
                     }));
                     view.BindCodexModels(response, false);
                     Check((string)model.SelectedValue == astra && (string)effort.SelectedValue == "ultra");
-                    Check(tasks.Children.Count == 2 && tasks.Visibility == Visibility.Collapsed);
-                    ((Button)field("toggleCodexTasks")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-                    Check(tasks.Visibility == Visibility.Visible);
-                    Func<int, Grid> detail = i => (Grid)((StackPanel)((Border)tasks.Children[i]).Child).Children[1];
-                    Check(((TextBlock)detail(0).Children[0]).Text.Contains(astra + " · ultra"));
-                    Check(((TextBlock)detail(0).Children[1]).Text.Contains(luna + " · low"));
-                    Check(((TextBlock)detail(1).Children[1]).Text == "實際　未回報 · 未回報");
                     model.SelectedValue = luna;
                     Check((string)effort.SelectedValue == "automatic" && !effort.Items.Cast<RoutingOption>().Any(o => o.Id == "ultra"));
                     effort.SelectedValue = "max";
@@ -249,6 +237,53 @@ namespace CodexAccountSwitcher
                     Check((string)effort.SelectedValue == "automatic" && (bool)field("codexDirty"));
                 }
                 finally { view.Window.Close(); }
+            });
+            test("Routing Bridge tasks keep the selected ID and reset cancellation when the target changes", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    Click(view, "RoutingNav");
+                    Func<string, object> field = name => typeof(MainView).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+                    var list = (ListBox)field("taskList");
+                    var detail = (TextBlock)field("taskDetails");
+                    var cancel = (Button)field("cancelTask");
+                    var first = new BridgeTask { task_id = new string('a', 32), provider = "Claude Code", status = "queued" };
+                    var second = new BridgeTask { task_id = new string('a', 31) + "b", provider = "Codex", status = "running",
+                        requested_model = "astra", requested_reasoning_effort = "ultra", actual_model = "luna", actual_reasoning_effort = "low" };
+                    view.BindBridgeTasks(new[] { first, second });
+                    Check(detail.Text.Contains("Claude Code") && detail.Text.Contains("實際　未回報 · 未回報"));
+                    Check(cancel.Visibility == Visibility.Visible);
+                    cancel.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    Check((string)field("confirmTaskId") == first.task_id);
+                    list.SelectedIndex = 1;
+                    Check(field("confirmTaskId") == null);
+                    var selected = list.SelectedItem;
+                    second.progress = "使用工具中";
+                    view.BindBridgeTasks(new[] { second, first });
+                    Check(list.SelectedItem == selected && detail.Text.Contains(second.task_id) && detail.Text.Contains("使用工具中"));
+                    Check(detail.Text.Contains("astra · ultra") && detail.Text.Contains("luna · low"));
+                    second.cancel_requested = true;
+                    view.BindBridgeTasks(new[] { second, first });
+                    Check(cancel.Visibility == Visibility.Collapsed && detail.Text.Contains("取消中"));
+                    second.status = "failed";
+                    second.error_summary = "已達額度上限";
+                    view.BindBridgeTasks(new[] { second });
+                    Check(cancel.Visibility == Visibility.Collapsed && detail.Text.Contains("已達額度上限"));
+                    view.BindBridgeTasks(new BridgeTask[0]);
+                    Check(list.Items.Count == 0 && detail.Text == "");
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Roster task cancellation only accepts complete IDs", delegate
+            {
+                foreach (string bad in new[] { "", "--help", new string('a', 32) + "\n", new string('z', 32) })
+                {
+                    bool rejected = false;
+                    try { BridgeQuotaReader.RosterTasksAsync(System.Threading.CancellationToken.None, bad); }
+                    catch (ArgumentException) { rejected = true; }
+                    Check(rejected);
+                }
             });
             test("Secondary model command rejects non-token arguments before launching Bridge", delegate
             {
