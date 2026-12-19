@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 
+from .process_manager import BACKGROUND_CREATION_FLAGS
 from .profile_manager import agent_env, config_root
 from .roles import profile_id
 from .quota import quota_token
@@ -132,7 +133,8 @@ async def app_server_query(agent, query, *, timeout):
         process = await asyncio.create_subprocess_exec(
             agent.executable, "app-server", "--listen", "stdio://", cwd=str(cwd), env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024)
+            stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024,
+            creationflags=BACKGROUND_CREATION_FLAGS)
 
         async def send(message):
             process.stdin.write((json.dumps(message, ensure_ascii=True) + "\n").encode())

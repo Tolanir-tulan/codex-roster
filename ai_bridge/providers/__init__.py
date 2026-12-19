@@ -10,6 +10,7 @@ import tempfile
 
 from . import antigravity, claude, codex, gemini
 from .. import claude_desktop
+from ..process_manager import BACKGROUND_CREATION_FLAGS
 
 
 _PROVIDERS = {"claude": claude, "codex": codex, "antigravity": antigravity, "gemini": gemini}
@@ -81,7 +82,8 @@ def validate_workspace(agent, workspace: Path) -> None:
 async def _probe(argv, env, cwd):
     try:
         process = await asyncio.create_subprocess_exec(*argv, cwd=cwd, env=env,
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            creationflags=BACKGROUND_CREATION_FLAGS)
     except OSError:
         return -1, ""
     try:

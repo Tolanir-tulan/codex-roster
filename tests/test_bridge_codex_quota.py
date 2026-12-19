@@ -1,4 +1,6 @@
 import asyncio
+import os
+import subprocess
 import unittest
 from unittest.mock import AsyncMock, patch
 from pathlib import Path
@@ -57,8 +59,9 @@ class QuotaTests(unittest.TestCase):
         agent = Agent("a", "a", "codex", "codex", Path("profile"))
         with tempfile.TemporaryDirectory() as tmp, patch("ai_bridge.codex_quota.agent_env", return_value={}), \
                 patch("ai_bridge.codex_quota.config_root", return_value=Path(tmp)), \
-                patch("ai_bridge.codex_quota.asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)):
+                patch("ai_bridge.codex_quota.asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)) as launch:
             rows = asyncio.run(codex_quota(agent))
+        self.assertEqual(launch.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         self.assertEqual(rows[0]["remaining"], 80)
         self.assertEqual([m["method"] for m in proc.stdin.messages], ["initialize", "initialized", "account/rateLimits/read"])
         self.assertEqual(proc.returncode, -1)

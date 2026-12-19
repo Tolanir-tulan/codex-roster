@@ -7,6 +7,8 @@ import stat
 import subprocess
 import time
 
+from .process_manager import BACKGROUND_CREATION_FLAGS
+
 
 def _root():
     local = Path(os.environ.get("LOCALAPPDATA", ""))
@@ -45,7 +47,7 @@ def _signed(path, identity, window):
             [ps, "-NoProfile", "-NonInteractive", "-Command", script],
             env={**os.environ, "BRIDGE_CLAUDE_EXE": str(path), "PSModulePath": str(ps.parent / "Modules")},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW, timeout=15, check=False,
+            creationflags=BACKGROUND_CREATION_FLAGS, timeout=15, check=False,
         )
         return result.returncode == 0 and result.stdout.strip() == b"verified"
     except (OSError, subprocess.TimeoutExpired):

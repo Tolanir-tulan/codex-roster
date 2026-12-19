@@ -122,8 +122,9 @@ class ClaudeTests(unittest.IsolatedAsyncioTestCase):
     async def test_status_json_ignores_bom_and_stderr(self):
         process = AsyncMock(returncode=1)
         process.communicate.return_value = (b'\xef\xbb\xbf{"loggedIn":false,"authMethod":"none"}', b"warning")
-        with patch.object(providers.asyncio, "create_subprocess_exec", return_value=process):
+        with patch.object(providers.asyncio, "create_subprocess_exec", return_value=process) as launch:
             result = await providers._probe(["claude.exe", "auth", "status", "--json"], {}, ".")
+        self.assertEqual(launch.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         self.assertEqual(providers.claude.authentication(*result), "required")
 
     def test_desktop_versions_signature_and_replacement(self):
@@ -150,12 +151,13 @@ class ClaudeTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     providers.build_command(agent, "read_only", None, "test")
             with patch.object(desktop, "_root", return_value=root), \
-                    patch.dict(os.environ, SystemRoot=str(Path.cwd())), patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                    patch.dict(os.environ, SystemRoot=str(Path.cwd())), \
                     patch.object(subprocess, "run") as run, patch.object(desktop.time, "monotonic", return_value=1):
                 run.return_value = subprocess.CompletedProcess([], 0, stdout=b"verified\r\n")
                 self.assertTrue(desktop.trusted(newest))
                 self.assertTrue(desktop.trusted(newest))
                 run.assert_called_once()
+                self.assertEqual(run.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 identity.return_value = (2,)
                 run.return_value = subprocess.CompletedProcess([], 1, stdout=b"")
                 self.assertFalse(desktop.trusted(newest))
@@ -182,6 +184,7 @@ class ClaudeTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(profiles.subprocess, "run") as run:
             profiles.authenticate(self.agent)
             self.assertEqual(run.call_args.args[0][1:], ["auth", "login"])
+            self.assertEqual(run.call_args.kwargs.get("creationflags", 0), 0)
         auth = providers.claude.authentication
         self.assertEqual(auth(1, '{"loggedIn":false}'), "required")
         for raw in ('{}', 'broken', '{"loggedIn":true,"authMethod":"api_key"}'):

@@ -12,6 +12,7 @@ from functools import lru_cache
 import time
 
 from . import claude_desktop
+from .process_manager import BACKGROUND_CREATION_FLAGS
 
 REPO = Path(__file__).resolve().parent.parent
 ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
@@ -127,7 +128,11 @@ def _resolve_executable(provider: str, explicit: str | None = None) -> str | Non
             if os.name == "nt" and not any(p.is_file() for p in candidates):
                 try:
                     ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-                    process = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", "Get-Process Codex -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path -Unique"], capture_output=True, text=True, timeout=5, check=False)
+                    process = subprocess.run(
+                        [ps, "-NoProfile", "-NonInteractive", "-Command",
+                         "Get-Process Codex -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path -Unique"],
+                        capture_output=True, text=True, timeout=5, check=False,
+                        creationflags=BACKGROUND_CREATION_FLAGS)
                     candidates.extend(Path(p.strip()) for p in process.stdout.splitlines()
                                       if Path(p.strip()).parent.name.lower() == "resources")
                 except (OSError, subprocess.TimeoutExpired):

@@ -7,6 +7,7 @@ import tempfile
 
 from . import budget, roles
 from .catalog import _codex_image, discover
+from .process_manager import BACKGROUND_CREATION_FLAGS
 from .profile_manager import REPO, config_root, load_agents
 
 OPS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le, "=": operator.eq}
@@ -102,7 +103,8 @@ async def primary_quota():
     try:
         proc = await asyncio.create_subprocess_exec(
             str(exe), "--primary-budget-quota", cwd=exe.parent, stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            creationflags=BACKGROUND_CREATION_FLAGS)
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), 34)
         finally:

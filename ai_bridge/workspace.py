@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 
+from .process_manager import BACKGROUND_CREATION_FLAGS
 from .security import private_file
 from .profile_manager import native_tool
 
@@ -33,7 +34,11 @@ def _git(cwd, *args, check=True):
     for key in list(env):
         if key.startswith("GIT_") and key not in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS"):
             del env[key]
-    result = subprocess.Popen([executable, "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", *args], cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    result = subprocess.Popen(
+        [executable, "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+         "-c", "core.quotepath=false", *args],
+        cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        creationflags=BACKGROUND_CREATION_FLAGS)
     data = result.stdout.read(_MAX_DIFF + 1)
     oversized = len(data) > _MAX_DIFF
     if oversized:

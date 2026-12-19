@@ -4,10 +4,22 @@ from contextlib import ExitStack
 import ctypes
 import os
 import signal
+import subprocess
 import sys
 from ctypes import wintypes
 
+BACKGROUND_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 _LIMIT = 1024 * 1024
+
+# The isolated interpreter cannot import the bridge. CREATE_NO_WINDOW is
+# per launch, so the provider needs its own flag after the job gate opens.
+_WINDOWS_BOOTSTRAP = r"""
+import os, subprocess, sys
+if os.read(0, 1) != b'\x01':
+    sys.exit(125)
+provider = subprocess.Popen(sys.argv[1:], stdin=0, creationflags=subprocess.CREATE_NO_WINDOW)
+sys.exit(provider.wait())
+"""
 
 
 class _Job:
@@ -80,16 +92,16 @@ async def _run_process(argv, cwd, env, stdin, timeout, cancelled, progress, pipe
         # The Windows bootstrap cannot launch the provider until it is inside the job.
         command = argv
         if os.name == "nt":
-            bootstrap = "import os,subprocess,sys; gate=os.read(0,1); sys.exit(125) if gate != b'\\x01' else None; p=subprocess.Popen(sys.argv[1:], stdin=0); sys.exit(p.wait())"
             # A Windows venv executable is a launcher and may spawn its interpreter
             # before assignment. Gate the native interpreter itself.
-            command = [sys._base_executable, "-I", "-S", "-c", bootstrap, *argv]
+            command = [sys._base_executable, "-I", "-S", "-c", _WINDOWS_BOOTSTRAP, *argv]
         input_pipe = asyncio.subprocess.PIPE if stdin is not None or os.name == "nt" else asyncio.subprocess.DEVNULL
         output_pipe = error_pipe = asyncio.subprocess.PIPE
         if pipes:
             (input_pipe, gate), (stdout, output_pipe), (stderr, error_pipe) = pipes
         proc = await asyncio.create_subprocess_exec(*command, cwd=str(cwd), env=env, stdin=input_pipe,
-            stdout=output_pipe, stderr=error_pipe, start_new_session=os.name != "nt")
+            stdout=output_pipe, stderr=error_pipe, start_new_session=os.name != "nt",
+            creationflags=BACKGROUND_CREATION_FLAGS)
         if pipes:
             input_pipe.close()
             output_pipe.close()

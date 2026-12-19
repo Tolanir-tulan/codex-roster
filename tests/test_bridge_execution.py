@@ -1,17 +1,111 @@
 import asyncio
+from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from ai_bridge import process_manager, profile_manager, providers, routing, task_manager, workspace
 from ai_bridge.process_manager import run_process
 from ai_bridge.workspace import prepare, review
 
 
 def git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+class BackgroundProcessTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows console and job gate")
+    async def test_bootstrap_and_provider_have_separate_hidden_consoles_and_cancel(self):
+        # A headless test runner can itself have a null HWND. Check console
+        # membership too, so sharing the parent's console fails the test.
+        probe = """
+import ctypes, json, os
+kernel = ctypes.windll.kernel32
+pids = (ctypes.c_ulong * 8)()
+count = kernel.GetConsoleProcessList(pids, len(pids))
+print(json.dumps([os.getpid(), kernel.GetConsoleWindow(), list(pids[:count])]), flush=True)
+"""
+        provider = probe + "import sys, time\nprint('ready', file=sys.stderr, flush=True)\ntime.sleep(15)"
+        progress = []
+
+        async def cancel_when_ready():
+            return "ready" in "".join(progress)
+
+        with patch.object(process_manager, "_WINDOWS_BOOTSTRAP", probe + process_manager._WINDOWS_BOOTSTRAP):
+            out, err, _, state = await run_process(
+                [sys._base_executable, "-I", "-S", "-c", provider], Path.cwd(), os.environ.copy(),
+                None, 5, cancel_when_ready, progress.append, anonymous_pipes=True)
+        self.assertEqual((err.strip(), state), ("ready", "cancelled"))
+        bootstrap, child = map(json.loads, out.splitlines())
+        self.assertNotEqual(bootstrap[0], child[0])
+        for pid, window, attached in (bootstrap, child):
+            self.assertEqual(window, 0)
+            self.assertIn(attached, ([], [pid]))
+
+    @unittest.skipUnless(os.name == "nt", "Windows bootstrap")
+    def test_gate_and_provider_stdio(self):
+        fake = ("import json, sys; print(json.dumps(sys.argv[1:])); "
+                "sys.stderr.buffer.write(sys.stdin.buffer.read()); sys.exit(17)")
+        bootstrap = [sys._base_executable, "-I", "-S", "-c", process_manager._WINDOWS_BOOTSTRAP]
+        refused = subprocess.run([*bootstrap, sys._base_executable, "-I", "-S", "-c", fake],
+                                 input=b"\x00", capture_output=True, timeout=5,
+                                 creationflags=process_manager.BACKGROUND_CREATION_FLAGS)
+        self.assertEqual((refused.returncode, refused.stdout, refused.stderr), (125, b"", b""))
+
+        for name in ("codex", "antigravity", "claude"):
+            with self.subTest(provider=name):
+                agent = profile_manager.Agent("test", "Test", name, sys._base_executable)
+                argv, data = providers.build_command(agent, "read_only", None, "test\n\u6e2c\u8a66")
+                command = [*bootstrap, argv[0], "-I", "-S", "-c", fake, *argv[1:]]
+                result = subprocess.run(command, input=b"\x01" + data, capture_output=True,
+                                        creationflags=process_manager.BACKGROUND_CREATION_FLAGS, timeout=5)
+                self.assertEqual((json.loads(result.stdout), result.stderr, result.returncode),
+                                 (argv[1:], data, 17))
+
+    async def test_run_process_launch_flags(self):
+        expected = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        with patch.object(asyncio, "create_subprocess_exec", side_effect=OSError) as launch:
+            with self.assertRaises(OSError):
+                await run_process(["fake"], Path.cwd(), {}, None, 5, None, None)
+        self.assertEqual(launch.call_args.kwargs["creationflags"], expected)
+        self.assertEqual(launch.call_args.kwargs["start_new_session"], os.name != "nt")
+
+    @unittest.skipUnless(os.name == "nt", "Windows Roster quota")
+    async def test_primary_quota_launch_flags(self):
+        with patch("ai_bridge.setup.roster_exe", return_value=Path("Roster.exe")), \
+                patch.object(asyncio, "create_subprocess_exec", side_effect=OSError) as launch:
+            await routing.primary_quota()
+        self.assertEqual(launch.call_args.args[1], "--primary-budget-quota")
+        self.assertEqual(launch.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+    async def test_worker_stays_detached(self):
+        with patch.object(task_manager, "worker_lock", side_effect=[nullcontext(True), nullcontext(False)]), \
+                patch.object(subprocess, "Popen") as worker:
+            await task_manager.ensure_worker(Path.cwd())
+        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+        self.assertEqual(worker.call_args.kwargs["creationflags"], flags)
+        self.assertEqual(worker.call_args.kwargs["start_new_session"], os.name != "nt")
+
+    def test_git_launch_flags(self):
+        with patch.object(workspace, "native_tool", return_value="git"), patch.object(subprocess, "Popen") as git_process:
+            git_process.return_value.stdout.read.return_value = b"abc"
+            git_process.return_value.returncode = 0
+            self.assertEqual(workspace._git(Path.cwd(), "rev-parse", "HEAD"), "abc")
+        expected = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        self.assertEqual(git_process.call_args.kwargs["creationflags"], expected)
+
+    @unittest.skipUnless(os.name == "nt", "PowerShell executable discovery")
+    def test_codex_discovery_is_hidden(self):
+        with patch.object(Path, "glob", return_value=[]), patch.object(profile_manager, "native_tool", return_value=None), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")) as run:
+            profile_manager._resolve_executable("codex")
+        self.assertIn("-NonInteractive", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
 
 
 class ExecutionTests(unittest.IsolatedAsyncioTestCase):
