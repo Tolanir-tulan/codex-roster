@@ -83,13 +83,23 @@ print(json.dumps([os.getpid(), kernel.GetConsoleWindow(), list(pids[:count])]), 
         self.assertEqual(launch.call_args.args[1], "--primary-budget-quota")
         self.assertEqual(launch.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
 
-    async def test_worker_stays_detached(self):
-        with patch.object(task_manager, "worker_lock", side_effect=[nullcontext(True), nullcontext(False)]), \
+    async def test_worker_launch_is_isolated(self):
+        entry = Path(task_manager.__file__).resolve().parent.parent / "bridge_cli.py"
+        with patch.object(sys, "executable", "venv-python"), \
+                patch.object(task_manager, "worker_lock", side_effect=[nullcontext(True), nullcontext(False)]), \
                 patch.object(subprocess, "Popen") as worker:
             await task_manager.ensure_worker(Path.cwd())
-        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
-        self.assertEqual(worker.call_args.kwargs["creationflags"], flags)
-        self.assertEqual(worker.call_args.kwargs["start_new_session"], os.name != "nt")
+            self.assertEqual(task_manager.bridge_command("serve"), ["venv-python", "-I", str(entry), "serve"])
+        python = sys._base_executable if os.name == "nt" else "venv-python"
+        flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+        worker.assert_called_once_with([python, "-I", str(entry), "worker"], cwd=Path.cwd(),
+                                       creationflags=flags, start_new_session=os.name != "nt",
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_module_only_worker_keeps_venv(self):
+        with patch.object(sys, "executable", "venv-python"), \
+                patch.object(Path, "is_file", lambda path: path.name != "bridge_cli.py"):
+            self.assertEqual(task_manager.bridge_command("worker"), ["venv-python", "-I", "-m", "ai_bridge", "worker"])
 
     def test_git_launch_flags(self):
         with patch.object(workspace, "native_tool", return_value="git"), patch.object(subprocess, "Popen") as git_process:

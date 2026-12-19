@@ -41,7 +41,16 @@ def _probe_directory(path):
 
 def bridge_command(*args):
     entry = Path(__file__).resolve().parent.parent / "bridge_cli.py"
-    return [sys.executable, "-I", *([str(entry)] if entry.is_file() else ["-m", "ai_bridge"]), *args]
+    if not entry.is_file():
+        # The module may only be installed in the current venv.
+        return [sys.executable, "-I", "-m", "ai_bridge", *args]
+    python = sys.executable
+    if os.name == "nt" and args == ("worker",):
+        # The venv redirector can launch a second interpreter without our console flags.
+        base = Path(getattr(sys, "_base_executable", None) or "")
+        if base.is_absolute() and base.is_file():
+            python = str(base)
+    return [python, "-I", str(entry), *args]
 
 
 def identity(agent):
@@ -70,7 +79,7 @@ async def ensure_worker(root):
     with worker_lock(root) as free:
         if not free:
             return
-    flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+    flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
     proc = subprocess.Popen(bridge_command("worker"), cwd=root, creationflags=flags,
                             start_new_session=os.name != "nt", stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
