@@ -1,4 +1,5 @@
-"""Black-box MCP and worker lifecycle using a test-owned fake Gemini CLI."""
+"""Worker lifetime and MCP tests using isolated task state and fake providers."""
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -8,12 +9,95 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+from uuid import uuid4
 
+from ai_bridge import task_manager
 from ai_bridge.task_manager import worker_lock
 
 
 REPO = Path(__file__).resolve().parent.parent
 NODE = shutil.which("node")
+
+
+class RosterWorkerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(tempfile.gettempdir()) / ("roster-worker-" + uuid4().hex)
+        self.root.mkdir()
+        self.addCleanup(shutil.rmtree, self.root)
+        (self.root / "agents.toml").touch()
+        self.enterContext(patch.dict(os.environ, AI_BRIDGE_WORKER_TASK=""))
+        self.enterContext(patch.object(task_manager, "config_root", return_value=self.root))
+        self.enterContext(patch.object(task_manager, "ensure_worker", side_effect=AssertionError))
+        self.store = task_manager.Manager().store
+
+    async def test_plain_worker_still_exits_after_90_seconds(self):
+        with patch.object(task_manager, "time") as clock, patch.object(asyncio, "sleep") as sleep:
+            clock.monotonic.side_effect = [0, 90, 91]
+            await task_manager.worker()
+            sleep.assert_awaited_once()
+
+    async def test_roster_waits_for_old_lock_then_drains_active_task_on_close(self):
+        started, finish = asyncio.Event(), asyncio.Event()
+        reader, writer = os.pipe()
+        stdin = self.enterContext(os.fdopen(reader, "rb"))
+        parent = self.enterContext(os.fdopen(writer, "wb"))
+        self.enterContext(patch.object(sys, "stdin", stdin))
+        self.enterContext(patch.object(task_manager, "load_agents", return_value={}))
+
+        async def fake(store, root, ident, request):
+            started.set()
+            await finish.wait()
+            store.finish(ident, "completed", {})
+
+        self.enterContext(patch.object(task_manager, "execute", fake))
+        request = dict(agent_id="fake", working_directory=str(self.root))
+        with worker_lock(self.root) as elected:
+            self.assertTrue(elected)
+            old = self.store.add(request)
+            self.assertTrue(self.store.claim(old))
+            waiter = asyncio.create_task(task_manager.worker(idle_seconds=0, roster_parent=os.getppid()))
+            await asyncio.sleep(.1)
+            self.assertFalse(waiter.done())
+            self.assertEqual(self.store.row(old)["status"], "running")
+            self.store.finish(old, "completed", {})
+
+        async with asyncio.timeout(5):
+            while True:
+                with worker_lock(self.root) as free:
+                    if not free:
+                        break
+                await asyncio.sleep(.1)
+        ident = self.store.add(request)
+        await asyncio.wait_for(started.wait(), 3)
+        parent.close()
+        await asyncio.sleep(.3)
+        self.assertFalse(waiter.done())
+        finish.set()
+        await asyncio.wait_for(waiter, 2)
+        self.assertEqual(self.store.row(ident)["status"], "completed")
+        with worker_lock(self.root) as free:
+            self.assertTrue(free)
+
+    async def test_roster_closing_during_contention_never_recovers_tasks(self):
+        closed = asyncio.Event()
+        with worker_lock(self.root), patch.object(task_manager, "_watch_roster", return_value=closed), \
+                patch.object(asyncio, "sleep", side_effect=lambda delay: closed.set()) as sleep, \
+                patch.object(task_manager.Store, "interrupt") as interrupt:
+            await task_manager.worker(roster_parent=123)
+            sleep.assert_awaited_once()
+            self.assertGreaterEqual(sleep.call_args.args[0], 1)
+            interrupt.assert_not_called()
+
+    def test_parent_must_match_launcher_and_have_a_pipe(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        stdin = self.enterContext(os.fdopen(reader, "rb"))
+        with patch.object(sys, "stdin", stdin), self.assertRaises(ValueError):
+            task_manager._watch_roster(os.getpid())
+        with (self.root / "agents.toml").open("rb") as file, patch.object(sys, "stdin", file):
+            with self.assertRaises(ValueError):
+                task_manager._watch_roster(os.getppid())
 
 
 @unittest.skipUnless(NODE, "Node.js is needed for the disposable fake Gemini CLI")

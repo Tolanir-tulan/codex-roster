@@ -1402,7 +1402,10 @@ namespace CodexAccountSwitcher
                 {
                     var app = new Application();
                     var view = new MainView(false, updated);
-                    app.Run(view.Window);
+                    // Release the pipe before an update restarts Roster. The worker finishes active tasks itself.
+                    using (var worker = BridgeQuotaReader.StartRosterWorker())
+                    using (var lifetime = worker == null ? null : worker.StandardInput.BaseStream)
+                        app.Run(view.Window);
                     if (!view.RestartForUpdate) return 0;
                 }
                 catch { MessageBox.Show("無法開啟 Codex Roster。請確認使用 Windows 10 / 11 與 .NET Framework 4.8。", "Codex Roster"); return 1; }

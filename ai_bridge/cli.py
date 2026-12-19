@@ -115,8 +115,10 @@ async def quota_cards(*, overview=False):
 def main():
     p = argparse.ArgumentParser(prog="ai-bridge")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("setup", "init", "doctor", "agents", "serve", "worker", "register-mcp", "routing", "save-routing", "quota-resets", "quota-reset", "budget-status", "budget-wake", "budget-wake-rest", "budget-ack", "budget-allow", "budget-reset"):
+    for name in ("setup", "init", "doctor", "agents", "serve", "register-mcp", "routing", "save-routing", "quota-resets", "quota-reset", "budget-status", "budget-wake", "budget-wake-rest", "budget-ack", "budget-allow", "budget-reset"):
         sub.add_parser(name)
+    sub.add_parser("worker").add_argument("--roster-parent", type=int, metavar="PID",
+                                           help="Stay available while the launching Roster holds stdin open")
     sub.add_parser("quota").add_argument("--overview", action="store_true", help="Show profiles included in the Roster quota overview")
     models = sub.add_parser("codex-models", help="Inspect or set the secondary Codex model and effort")
     models.add_argument("--model")
@@ -187,7 +189,7 @@ def main():
                 raise ValueError("The requested login provider changed")
             return authenticate(agent)
         if cmd == "worker":
-            return await worker()
+            return await worker(roster_parent=args.roster_parent)
         if cmd == "serve":
             from .server import serve
             return await serve()

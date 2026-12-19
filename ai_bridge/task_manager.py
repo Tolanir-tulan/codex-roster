@@ -1,14 +1,16 @@
 """Local task API and scheduler. Only the elected worker claims tasks."""
 import asyncio
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
+import threading
 import time
 
 from . import codex_models, providers, workspace
@@ -472,10 +474,53 @@ async def execute(store, root, ident, req):
         store.finish(ident, state, result)
 
 
-async def worker(idle_seconds=90):
+def _watch_roster(pid):
+    # Check the direct launcher once. The private pipe closes even if Roster
+    # crashes and its PID is reused.
+    fd = sys.stdin.fileno() if sys.stdin is not None else None
+    if pid <= 0 or pid != os.getppid() or fd is None or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+        raise ValueError("Expected the launching Roster and its stdin pipe")
+    closed = threading.Event()
+
+    def watch():
+        try:
+            os.read(fd, 1)  # Roster never writes to this pipe.
+        except OSError:
+            pass
+        finally:
+            closed.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+    return closed
+
+
+@asynccontextmanager
+async def _worker_slot(root, closed):
+    while closed is None or not closed.is_set():
+        with worker_lock(root) as elected:
+            if elected or closed is None:
+                yield elected
+                return
+        # Wait in this interpreter for a previous worker to release its lock.
+        await asyncio.sleep(2)
+    yield False
+
+
+async def _wait_for_work(store, closed):
+    # Reuse a connection while idle. Each indexed probe finishes before sleeping,
+    # so it doesn't pin a WAL snapshot or read task contents.
+    with store.db() as db:
+        while not closed.is_set():
+            await asyncio.sleep(1)
+            if db.execute("SELECT 1 FROM tasks WHERE status='queued' LIMIT 1").fetchone():
+                return
+
+
+async def worker(idle_seconds=90, *, roster_parent=None):
+    closed = _watch_roster(roster_parent) if roster_parent is not None else None
     manager = Manager()
     store = manager.store
-    with worker_lock(manager.root) as elected:
+    async with _worker_slot(manager.root, closed) as elected:
         if not elected:
             return
         store.interrupt()
@@ -488,6 +533,11 @@ async def worker(idle_seconds=90):
             pending = store.pending()
             if not pending and not active:
                 # Release the lock before returning; submitters recheck after enqueue.
+                if closed is not None:
+                    if closed.is_set():
+                        break
+                    await _wait_for_work(store, closed)
+                    continue
                 if time.monotonic() - idle > idle_seconds:
                     break
             else:

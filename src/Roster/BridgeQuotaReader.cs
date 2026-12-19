@@ -121,6 +121,39 @@ namespace CodexAccountSwitcher
             return Task.Run(() => Read(command, null, CancellationToken.None));
         }
 
+        private static string ConfiguredPython()
+        {
+            string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (String.IsNullOrEmpty(local)) local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string pointer = Path.Combine(local, "CodexRoster", "bridge-python.txt");
+            string python = File.Exists(pointer) ? File.ReadAllText(pointer, Encoding.UTF8).Trim() : "";
+            return Regex.IsMatch(python, @"^[A-Za-z]:[\\/]") &&
+                Regex.IsMatch(Path.GetFileName(python), @"^python(?:3(?:\.\d+)?)?\.exe$", RegexOptions.IgnoreCase) &&
+                File.Exists(python) ? python : null;
+        }
+
+        internal static Process StartRosterWorker()
+        {
+            try
+            {
+                // Only a packaged app may keep a worker. Never fall back to a source tree or venv launcher.
+                string root = Path.GetDirectoryName(typeof(BridgeQuotaReader).Assembly.Location);
+                string bridge = Path.Combine(root, "bridge_cli.py");
+                if (!File.Exists(Path.Combine(root, "RosterVersion.txt")) || !File.Exists(bridge) ||
+                    !File.Exists(Path.Combine(root, "ai_bridge", "cli.py"))) return null;
+                string python = ConfiguredPython();
+                if (python == null) return null;
+                string directory = Path.GetDirectoryName(python);
+                if (File.Exists(Path.Combine(directory, "pyvenv.cfg")) ||
+                    File.Exists(Path.Combine(directory, "..", "pyvenv.cfg"))) return null;
+                using (var parent = Process.GetCurrentProcess())
+                    return Process.Start(new ProcessStartInfo(python, "-I \"" + bridge + "\" worker --roster-parent " + parent.Id) {
+                        WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true
+                    });
+            }
+            catch (Exception) { return null; }
+        }
+
         private static string Read(string command, string input, CancellationToken token)
         {
             try
@@ -135,13 +168,7 @@ namespace CodexAccountSwitcher
                     release != null && String.Equals(release.Name, "release", StringComparison.OrdinalIgnoreCase) &&
                     release.Parent != null) root = release.Parent.FullName;
                 string bridge = Path.Combine(root, "bridge_cli.py");
-                string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-                if (String.IsNullOrEmpty(local)) local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                string pointer = Path.Combine(local, "CodexRoster", "bridge-python.txt");
-                string python = File.Exists(pointer) ? File.ReadAllText(pointer, Encoding.UTF8).Trim() : "";
-                if (!Regex.IsMatch(python, @"^[A-Za-z]:[\\/]") ||
-                    !Regex.IsMatch(Path.GetFileName(python), @"^python(?:3(?:\.\d+)?)?\.exe$", RegexOptions.IgnoreCase) ||
-                    !File.Exists(python)) python = Path.Combine(root, ".venv", "Scripts", "python.exe");
+                string python = ConfiguredPython() ?? Path.Combine(root, ".venv", "Scripts", "python.exe");
                 if (!File.Exists(python) || !File.Exists(bridge) || !File.Exists(Path.Combine(root, "ai_bridge", "cli.py")))
                     return command == "quota --overview" ? Json.Encode(new[] { new { Name = "AI Bridge", Source = "設定", Note = "請執行 Setup-Roster.cmd 初始化或修復 AI Bridge。", Lines = new object[0] } }) : null;
                 var start = new ProcessStartInfo(python, "-I \"" + bridge + "\" " + command) {
