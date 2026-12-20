@@ -1,5 +1,9 @@
 """Daily budget persistence and account isolation."""
 import hashlib
+import io
+import json
+import sqlite3
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -7,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_bridge import budget
+from ai_bridge import budget, cli
 
 ACCOUNT = hashlib.sha256(b"private@example.com").hexdigest().upper()
 OTHER = hashlib.sha256(b"another").hexdigest().upper()
@@ -28,6 +32,80 @@ class BudgetTests(unittest.TestCase):
     def observe(self, remaining=24, role="secondary", has_five_hour=False, reset=None):
         return budget.observe(ACCOUNT, role, has_five_hour, remaining,
                               reset or self.now + timedelta(days=2), self.now)
+
+    def test_limit_cli_is_strict_read_only_on_query_and_safe_on_error(self):
+        def call(raw):
+            with patch.dict("os.environ", AI_BRIDGE_WORKER_TASK=""), \
+                    patch.object(sys, "argv", ["bridge", "budget-limit"]), \
+                    patch.object(sys, "stdin", buffer=io.BytesIO(raw)), \
+                    patch.object(sys, "stdout", io.StringIO()) as output:
+                self.assertEqual(cli.main(), 0)
+                return json.loads(output.getvalue())
+
+        on = {"Ok": True, "Enabled": True, "Error": ""}
+        off = {**on, "Enabled": False}
+        with patch.object(budget, "config_root", return_value=self.root / "new"):
+            self.assertEqual(call(b"{}"), on)
+            self.assertFalse((self.root / "new").exists())
+        # Simulate a ledger created before the switch existed.
+        db = sqlite3.connect(self.root / "budget.sqlite3")
+        try:
+            db.execute("DROP TABLE secondary_budget_limit")
+        finally:
+            db.close()
+        before = (self.root / "budget.sqlite3").read_bytes()
+        self.assertEqual(call(b"{}"), on)
+        self.assertEqual((self.root / "budget.sqlite3").read_bytes(), before)
+        self.assertEqual(call(b'{"Enabled":false}'), off)
+        for raw in (b"", b"{", b"[]", b"null", b'{"Enabled":null}', b'{"Enabled":1}', b'{"Enabled":"true"}',
+                    b'{"Enabled":false,"Enabled":true}', b'{"Enabled":true,"Other":1}', b'{"Other":true}',
+                    b'{"Enabled":true}'.ljust(4096) + b"x"):
+            with self.subTest(raw=raw[:32]):
+                error = call(raw)
+                self.assertIs(error["Ok"], False)
+                self.assertTrue(error["Error"])
+                self.assertEqual(call(b"{}"), off)
+        broken = self.root / "private-path"
+        broken.mkdir()
+        with patch.object(budget, "config_root", return_value=broken):
+            (broken / "budget.sqlite3").write_bytes(b"invalid SQLite database")
+            for raw in (b"{}", b'{"Enabled":true}'):
+                error = call(raw)
+                self.assertIs(error["Ok"], False)
+                self.assertNotIn("private-path", error["Error"])
+        self.assertEqual(call(b"{}"), off)
+        self.assertEqual(call(b'{"Enabled":true}'), on)
+        self.assertEqual(call(b"{}"), on)
+
+    def test_secondary_limit_preserves_daily_decisions_and_tracks_new_day_while_off(self):
+        self.assertIs(self.observe()["LimitEnabled"], True)
+        budget.set_limit_enabled(False)
+        row = self.observe(10)
+        self.assertIs(row["LimitEnabled"], False)
+        self.assertFalse(row["Paused"] or row["Warn"] or row["Override"] or row["Acknowledged"])
+        self.assertEqual((row["ApiRemaining"], row["Threshold"], row["DailyAvailable"]), (10, 24, 0))
+        self.assertTrue(budget.state(ACCOUNT, "primary", self.now)["Warn"])
+        budget.set_limit_enabled(True)
+        row = budget.state(ACCOUNT, "secondary", self.now)
+        self.assertTrue(row["Paused"] and row["Warn"])
+        self.assertTrue(budget.allow_secondary(ACCOUNT, self.day, self.now))
+        self.assertTrue(budget.acknowledge(ACCOUNT, self.day, self.now))
+        budget.set_limit_enabled(False)
+        budget.set_limit_enabled(True)
+        row = budget.state(ACCOUNT, "secondary", self.now)
+        self.assertTrue(row["Override"] and row["Acknowledged"])
+        self.assertFalse(row["Paused"] or row["Warn"])
+
+        budget.set_limit_enabled(False)
+        early = (self.now + timedelta(days=1)).replace(hour=6)
+        self.assertEqual(budget.wake(early), self.day)
+        self.assertEqual(budget.wake(early, rested=True), "2026-12-12")
+        self.assertIs(budget.limit_enabled(), False)
+        row = budget.observe(ACCOUNT, "secondary", False, 12, early + timedelta(days=2), early)
+        self.assertFalse(row["Paused"] or row["Warn"] or row["Override"] or row["Acknowledged"])
+        budget.set_limit_enabled(True)
+        row = budget.state(ACCOUNT, "secondary", early)
+        self.assertTrue(row["Paused"] and row["Warn"])
 
     def test_line_resets_are_independent_and_expire_without_affecting_budget(self):
         original = self.observe()

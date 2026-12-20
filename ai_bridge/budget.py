@@ -72,12 +72,23 @@ def _db():
     root.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(root / "budget.sqlite3", timeout=10, isolation_level=None)
     db.row_factory = sqlite3.Row
+    try:
+        _create_tables(db)
+    except sqlite3.Error:
+        db.close()
+        raise
+    return db
+
+
+def _create_tables(db):
     db.execute("""CREATE TABLE IF NOT EXISTS wake_day_budget (
         account TEXT NOT NULL, day TEXT NOT NULL, remaining REAL, threshold INTEGER,
         days INTEGER, breached INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0,
         acknowledged INTEGER NOT NULL DEFAULT 0, override INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(account, day))""")
     db.execute("CREATE TABLE IF NOT EXISTS wake_budget_clock (id INTEGER PRIMARY KEY CHECK(id=1), day TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS secondary_budget_limit (
+        id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)))""")
     # One weekly window per physical account. Keep API observations separate from
     # both the one-shot estimate and the latched daily warning.
     db.execute("""CREATE TABLE IF NOT EXISTS weekly_plan (
@@ -86,7 +97,39 @@ def _db():
     db.execute("""CREATE TABLE IF NOT EXISTS line_reset (
         owner TEXT NOT NULL, pool TEXT NOT NULL, window TEXT NOT NULL, manual REAL NOT NULL,
         PRIMARY KEY(owner, pool, window))""")
-    return db
+
+
+def _limit_enabled(db):
+    row = db.execute("SELECT enabled FROM secondary_budget_limit WHERE id=1").fetchone()
+    return row is None or bool(row[0])
+
+
+def limit_enabled():
+    """A settings query must not create a database or migrate an older ledger."""
+    path = config_root() / "budget.sqlite3"
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return True
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='secondary_budget_limit'").fetchone():
+            return True
+        return _limit_enabled(db)
+    finally:
+        db.close()
+
+
+def set_limit_enabled(enabled):
+    if type(enabled) is not bool:
+        raise ValueError("Invalid secondary budget limit")
+    db = _db()
+    try:
+        db.execute("""INSERT INTO secondary_budget_limit(id, enabled) VALUES(1, ?)
+                   ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled""", (enabled,))
+        return enabled
+    finally:
+        db.close()
 
 
 def manual_resets(now=None):
@@ -127,17 +170,20 @@ def set_line_reset(owner, pool, window, reset_at, now=None):
         db.close()
 
 
-def _result(account, role, day, row=None):
-    if role not in ("primary", "secondary"):
-        raise ValueError("Invalid account role")
-    return {"Account": account, "Role": role, "Day": day,
-            "Remaining": row["remaining"] if row else None,
-            "Threshold": row["threshold"] if row else None,
-            "Days": row["days"] if row else None,
-            "Paused": bool(row and row["paused"] and not row["override"] and role == "secondary"),
-            "Override": bool(row and row["override"]),
-            "Acknowledged": bool(row and row["acknowledged"]),
-            "Warn": bool(row and row["breached"] and not row["acknowledged"])}
+def _result(db, account, role, day, row=None):
+    # Keep latching breaches while disabled so re-enabling needs no new API sample.
+    enabled = role != "secondary" or _limit_enabled(db)
+    result = {"Account": account, "Role": role, "Day": day,
+              "Remaining": row["remaining"] if row else None,
+              "Threshold": row["threshold"] if row else None,
+              "Days": row["days"] if row else None,
+              "Paused": bool(enabled and role == "secondary" and row and row["paused"] and not row["override"]),
+              "Override": bool(row and row["override"]),
+              "Acknowledged": bool(row and row["acknowledged"]),
+              "Warn": bool(enabled and row and row["breached"] and not row["acknowledged"])}
+    if role == "secondary":
+        result["LimitEnabled"] = enabled
+    return result
 
 
 def _instant(value):
@@ -175,8 +221,8 @@ def set_weekly_reset(account_id, role, day, reset_at, now=None):
 def _plan(account_id, role, now, *, sample=None, edit_day=None, reset_at=None):
     account = _identity(account_id)
     unassigned = role == "unassigned" and edit_day is not None and account
-    if not unassigned:
-        _result(account, role, "")
+    if not unassigned and role not in ("primary", "secondary"):
+        raise ValueError("Invalid account role")
     db = _db()
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -184,7 +230,7 @@ def _plan(account_id, role, now, *, sample=None, edit_day=None, reset_at=None):
         utc = current.astimezone(timezone.utc)
         day = _active(db, current)
         if not account:
-            return _result(None, role, day)
+            return _result(db, None, role, day)
         db.execute("INSERT OR IGNORE INTO weekly_plan(account) VALUES(?)", (account,))
         plan = db.execute("SELECT * FROM weekly_plan WHERE account=?", (account,)).fetchone()
         manual = _instant(plan["manual"])
@@ -246,7 +292,7 @@ def _plan(account_id, role, now, *, sample=None, edit_day=None, reset_at=None):
                 (account, day, amount if eligible else None, threshold, days, int(breach),
                  int(breach and role == "secondary")))
         row = db.execute("SELECT * FROM wake_day_budget WHERE account=? AND day=?", (account, day)).fetchone()
-        result = _result(account, role, day, row)
+        result = _result(db, account, role, day, row)
         result.update(ReportedReset=_iso(reported), EffectiveReset=_iso(effective),
                       ResetSource="manual" if manual else "system" if effective else None,
                       ApiRemaining=amount, Fresh=fresh, HasFiveHour=five,

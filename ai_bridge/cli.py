@@ -13,6 +13,22 @@ from .security import redact
 from .task_manager import Manager, ensure_worker, worker
 
 
+def _budget_limit_request():
+    def single_field(pairs):
+        # Reject duplicate keys before JSON decoding collapses them.
+        if len(pairs) > 1:
+            raise ValueError
+        return dict(pairs)
+
+    try:
+        raw = sys.stdin.buffer.read(4097)
+        if len(raw) <= 4096:
+            return json.loads(raw, object_pairs_hook=single_field)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
 async def quota_cards(*, overview=False):
     from .codex_quota import codex_quota
     from .quota import google_quota, quota_token
@@ -115,7 +131,9 @@ async def quota_cards(*, overview=False):
 def main():
     p = argparse.ArgumentParser(prog="ai-bridge")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("setup", "init", "doctor", "agents", "serve", "register-mcp", "routing", "save-routing", "quota-resets", "quota-reset", "budget-status", "budget-wake", "budget-wake-rest", "budget-ack", "budget-allow", "budget-reset"):
+    for name in ("setup", "init", "doctor", "agents", "serve", "register-mcp", "routing", "save-routing",
+                 "quota-resets", "quota-reset", "budget-status", "budget-wake", "budget-wake-rest",
+                 "budget-ack", "budget-allow", "budget-reset", "budget-limit"):
         sub.add_parser(name)
     sub.add_parser("worker").add_argument("--roster-parent", type=int, metavar="PID",
                                            help="Stay available while the launching Roster holds stdin open")
@@ -170,9 +188,10 @@ def main():
         if cmd in ("budget-status", "budget-wake", "budget-wake-rest"):
             from .routing import budget_status
             return await budget_status(wake=cmd != "budget-status", rested=cmd == "budget-wake-rest")
-        if cmd in ("budget-ack", "budget-allow", "budget-reset"):
+        if cmd in ("budget-ack", "budget-allow", "budget-reset", "budget-limit"):
             from .routing import budget_action
-            return budget_action(cmd, json.loads(sys.stdin.buffer.read(4096)))
+            request = _budget_limit_request() if cmd == "budget-limit" else json.loads(sys.stdin.buffer.read(4096))
+            return budget_action(cmd, request)
         if cmd in ("routing", "save-routing"):
             from .routing import page
             return await page(sys.stdin.buffer.read(65537) if cmd == "save-routing" else None)

@@ -3,6 +3,7 @@ import asyncio
 import json
 import operator
 import os
+import sqlite3
 import tempfile
 
 from . import budget, roles
@@ -244,6 +245,14 @@ def quota_resets(request=None):
 def budget_action(command, request):
     if not isinstance(request, dict):
         return {"Ok": False, "Error": "無效的預算設定。"}
+    if command == "budget-limit":
+        if request and (set(request) != {"Enabled"} or type(request["Enabled"]) is not bool):
+            return {"Ok": False, "Error": "無效的預算設定。"}
+        try:
+            enabled = budget.set_limit_enabled(request["Enabled"]) if request else budget.limit_enabled()
+        except (OSError, ValueError, sqlite3.Error):
+            return {"Ok": False, "Error": "無法讀寫副 Codex 用量限制，請稍後再試。"}
+        return {"Ok": True, "Enabled": enabled, "Error": ""}
     ident, day = request.get("Account"), request.get("Day")
     ids = roles.signed_in(load_agents())
     mapped = roles.bindings(read_settings(), ids)
@@ -277,11 +286,14 @@ async def check_worker_budget(agent, *, refresh):
     if ident != ids.get(mapping["codex-secondary"]) or ident == ids.get(mapping["primary"]):
         return
     row = budget.state(ident, "secondary")
-    if refresh and not row["Paused"] and not row["Override"]:
+    if refresh and not row["Paused"] and (not row["Override"] or not row["LimitEnabled"]):
         from .codex_quota import codex_quota_with_sample
         _, sample = await codex_quota_with_sample(agent)
         if sample and ident == sample.get("account_id"):
             row = budget.observe(ident, "secondary", sample.get("has_five_hour"), sample.get("remaining"), sample.get("reset_at"))
+        else:
+            # The limit may have been re-enabled during the quota lookup.
+            row = budget.state(ident, "secondary")
     if row["Paused"]:
         raise ValueError("副 Codex 今日已暫停。請使用主 Codex，或在 Roster 額度總覽手動開啟副帳號。")
 

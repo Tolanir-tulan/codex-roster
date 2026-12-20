@@ -2,12 +2,13 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from ai_bridge import profile_manager, roles, routing, task_manager
+from ai_bridge import budget, codex_quota, profile_manager, roles, routing, task_manager
 
 
 def fixture(home, subject, auth_claims=None):
@@ -46,6 +47,7 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         self.project = base / "repo"
         self.project.mkdir()
         self.enterContext(patch.dict(os.environ, AI_BRIDGE_HOME=str(base / "private"), CODEX_HOME=str(base / "desktop")))
+        self.enterContext(patch.object(profile_manager, "find_executable", return_value=None))
         profile_manager.init_config()
         self.other = profile_manager.load_agents()["codex-secondary"].profile_directory
         self.a, self.b = fixture(base / "desktop", "a"), fixture(self.other, "b")
@@ -64,7 +66,6 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(routing, "_codex_image", AsyncMock(return_value=True)))
 
     async def test_budget_poll_and_wake_use_different_entrypoints(self):
-        from ai_bridge import budget, codex_quota
         real_status = self.enterContext(patch.object(routing, "primary_quota", AsyncMock(return_value={})))
         self.enterContext(patch.object(codex_quota, "codex_quota_with_sample", AsyncMock(return_value=([], None))))
         # Exercise the real status function even though other routing tests mock it.
@@ -114,8 +115,7 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await routing.page())["Error"])
         self.assertEqual(routing.read_settings(), self.settings)
 
-    async def test_daily_reserve_routes_to_physical_primary_and_only_roster_override_reopens(self):
-        from datetime import datetime, timedelta, timezone
+    async def test_daily_reserve_routes_to_physical_primary_and_ack_does_not_reopen(self):
         reset = (datetime.now(timezone.utc) + timedelta(days=2) - timedelta(seconds=1)).isoformat()
         self.catalog["samples"] = {k: {"has_five_hour": False, "remaining": 12, "reset_at": reset, "account_id": account}
                                    for k, account in (("primary", self.a), ("codex-secondary", self.b))}
@@ -143,9 +143,78 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await routing.resolve("gpt"))["agent_id"], "codex-secondary")
         self.assertFalse(routing.budget_action("budget-allow", {**request, "Account": self.a})["Ok"])
 
+    async def test_limit_follows_role_for_auto_explicit_and_image_routes(self):
+        reset = datetime.now(timezone.utc) + timedelta(days=2)
+        for account in (self.a, self.b):
+            budget.observe(account, "secondary", False, 10, reset)
+        self.enterContext(patch.object(routing, "primary_quota", AsyncMock(return_value={})))
+        self.enterContext(patch.object(codex_quota, "codex_quota_with_sample", AsyncMock(return_value=([], None))))
+        self.enterContext(patch.object(routing, "budget_status", self.real_status))
+        settings = {**routing.read_settings(), "Image": "codex-secondary:image"}
+        agent = profile_manager.load_agents()["codex-secondary"]
+
+        async def check_routes(account, enabled):
+            primary, secondary = (await self.real_status())["Accounts"]
+            self.assertTrue(primary["Warn"])
+            self.assertFalse(primary["Paused"])
+            self.assertEqual(secondary["Account"], account)
+            self.assertIs(secondary["LimitEnabled"], enabled)
+            self.assertIs(secondary["Warn"], enabled)
+            for kind in ("gpt", "image"):
+                target = "codex-secondary:" + kind
+                auto = await routing.resolve(kind)
+                self.assertEqual(auto["target"], "primary:" + kind if enabled else target)
+                if enabled:
+                    with self.assertRaisesRegex(ValueError, "暫停"):
+                        await routing.resolve(kind, target)
+                else:
+                    self.assertEqual((await routing.resolve(kind, target))["target"], target)
+
+        routing.save(settings)
+        await check_routes(self.b, True)
+        budget.set_limit_enabled(False)
+        await check_routes(self.b, False)
+        routing.save({**self.settings, **settings})
+        await check_routes(self.a, False)
+        with patch.dict(self.catalog["quotas"]["primary:gpt"], weekly=0):
+            self.assertEqual((await routing.resolve("gpt"))["target"], "primary:gpt")
+        budget.set_limit_enabled(True)
+        await check_routes(self.a, True)
+        await routing.check_worker_budget(agent, refresh=False)  # Now the primary.
+
+    async def test_limit_rechecked_after_submission_and_during_worker_refresh(self):
+        reset = datetime.now(timezone.utc) + timedelta(days=2)
+        budget.observe(self.b, "secondary", False, 10, reset)
+        info = {"available": True, "authentication": "authenticated", "modes": ["read_only"]}
+        self.enterContext(patch.object(task_manager.providers, "inspect_agent", AsyncMock(return_value=info)))
+        self.enterContext(patch.object(task_manager.providers, "validate_workspace"))
+        self.enterContext(patch.object(task_manager, "ensure_worker", AsyncMock()))
+        run = self.enterContext(patch.object(task_manager, "run_process", AsyncMock()))
+        manager = task_manager.Manager()
+        args = ("codex-secondary", "test", str(self.project), "test", "read_only")
+        with self.assertRaisesRegex(ValueError, "暫停"):
+            await manager.submit_task(*args, model="automatic")
+        budget.set_limit_enabled(False)
+        ident = (await manager.submit_task(*args, model="automatic"))["task_id"]
+        agent = profile_manager.load_agents()["codex-secondary"]
+        sample = {"account_id": self.b, "remaining": 5, "reset_at": reset, "has_five_hour": False}
+        with patch.object(codex_quota, "codex_quota_with_sample", AsyncMock(return_value=([], sample))):
+            await routing.check_worker_budget(agent, refresh=True)
+        self.assertEqual(budget.state(self.b, "secondary")["ApiRemaining"], 5)
+
+        async def reenable(_agent):
+            budget.set_limit_enabled(True)
+            return [], None
+
+        manager.store.claim(ident)
+        with patch.object(codex_quota, "codex_quota_with_sample", reenable):
+            await task_manager.execute(manager.store, manager.root, ident, json.loads(manager.store.row(ident)["request"]))
+        run.assert_not_awaited()
+        row = manager.store.row(ident)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("暫停", json.loads(row["result"])["error"]["message"])
+
     async def test_reset_action_follows_account_after_swap_and_rejects_stale_login(self):
-        from datetime import datetime, timedelta, timezone
-        from ai_bridge import budget
         future = datetime.now(timezone.utc) + timedelta(days=4)
         request = {"Account": self.b, "Day": budget.active_day(), "Window": "weekly", "ResetAt": future.isoformat()}
         self.assertTrue(routing.budget_action("budget-reset", request)["Ok"])
@@ -165,7 +234,7 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(routing.budget_action("budget-reset", request)["Ok"])
 
     async def test_duplicate_codex_profiles_share_physical_windows_and_reject_swaps(self):
-        from ai_bridge import cli, codex_quota
+        from ai_bridge import cli
         from types import SimpleNamespace
         agents = {name: SimpleNamespace(id=name, display_name="Same", provider="codex", enabled=True,
                                         profile_directory=self.other) for name in ("codex-secondary", "copy")}
@@ -193,8 +262,6 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all(not card["Lines"] for card in await codex_cards()))
 
     async def test_overview_and_planning_share_weekly_reset_and_revalidate_profile(self):
-        from datetime import datetime, timedelta, timezone
-        from ai_bridge import budget
         day = budget.active_day()
         request = {"Owner": self.b, "Agent": "codex-secondary", "Pool": "codex", "Window": "weekly",
                    "Day": day, "Role": "secondary", "ResetAt": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()}
