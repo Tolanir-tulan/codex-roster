@@ -6,6 +6,8 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 
 namespace CodexAccountSwitcher
 {
@@ -18,6 +20,16 @@ namespace CodexAccountSwitcher
             var button = Button(view, name);
             Check(button.IsEnabled);
             button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        }
+        private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        private static T Field<T>(MainView view, string name)
+        {
+            return (T)typeof(MainView).GetField(name, PrivateInstance).GetValue(view);
+        }
+        private static void Toggle(CheckBox box)
+        {
+            Check(box.IsEnabled);
+            typeof(CheckBox).GetMethod("OnClick", PrivateInstance).Invoke(box, null);
         }
         private static IEnumerable<Button> Buttons(DependencyObject node)
         {
@@ -197,6 +209,163 @@ namespace CodexAccountSwitcher
                     Check(rules.Count == 2);
                     Click(view, "AccountsNav");
                     Check(((Grid)view.Window.FindName("RoutingPage")).Visibility == Visibility.Collapsed);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Budget limit accepts only the exact command and does not launch Bridge in demo mode", delegate
+            {
+                var cancelled = new System.Threading.CancellationToken(true);
+                var query = BridgeQuotaReader.RoutingAsync("budget-limit", "{}", cancelled);
+                try { query.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+                Check(query.IsCanceled);
+                bool rejected = false;
+                try { BridgeQuotaReader.RoutingAsync("budget-limit --disable", "{}", cancelled); }
+                catch (ArgumentException) { rejected = true; }
+                Check(rejected);
+                var view = new MainView(true);
+                try
+                {
+                    Click(view, "RoutingNav");
+                    var box = Field<CheckBox>(view, "budgetLimit");
+                    Check(!box.IsEnabled && box.IsChecked == true && Field<TextBlock>(view, "budgetLimitNote").Text.Contains("示範"));
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Budget limit saves and reloads independently with no account, unavailable models and routing drafts", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    ((ListBox)view.Window.FindName("AccountList")).ItemsSource = new AccountRow[0];
+                    typeof(MainView).GetField("budgetAccounts", PrivateInstance).SetValue(view, new BudgetAccount[0]);
+                    var calls = new List<string>();
+                    bool saved = true;
+                    view.BudgetRequest = (command, input, token) => {
+                        calls.Add(command + " " + input);
+                        if (command == "budget-status") return Task.FromResult(Json.Encode(new { Day = "today", Accounts = new object[0] }));
+                        if (input != "{}") saved = (bool)Json.Object(input)["Enabled"];
+                        return Task.FromResult(Json.Encode(new { Ok = true, Enabled = saved, Error = "" }));
+                    };
+                    Click(view, "RoutingNav");
+                    var box = Field<CheckBox>(view, "budgetLimit");
+                    Check(box.IsChecked == true && box.IsEnabled && box.IsTabStop && box.Focusable && (string)box.Content == "啟用用量限制");
+                    Check(System.Windows.Automation.AutomationProperties.GetHelpText(box).Contains("平台"));
+                    var image = Field<ComboBox>(view, "routingImage");
+                    image.SelectedValue = "antigravity:image";
+                    view.BindCodexModels(new CodexModelResponse { available = false, model = "offline", reasoning_effort = "automatic" }, false);
+                    var model = Field<ComboBox>(view, "codexModel");
+                    model.SelectedValue = "automatic";
+                    var status = Field<TextBlock>(view, "routingStatus").Text;
+                    var busy = typeof(MainView).GetMethod("SetRoutingBusy", PrivateInstance);
+                    busy.Invoke(view, new object[] { true });
+                    Check(!model.IsEnabled && box.IsEnabled);
+                    // Feed Space directly to WPF without activating a window or sending system input.
+                    using (var source = new HwndSource(new HwndSourceParameters("BudgetLimitTest", 1, 1) { WindowStyle = 0 }))
+                    {
+                        foreach (var keyEvent in new[] { Keyboard.KeyDownEvent, Keyboard.KeyUpEvent })
+                            box.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Space) { RoutedEvent = keyEvent });
+                    }
+                    Check(box.IsChecked == false && !saved && Field<TextBlock>(view, "budgetLimitNote").Text == "已儲存");
+                    Check(((TextBlock)view.Window.FindName("BudgetStatus")).Text.Contains("已關閉"));
+                    Check((string)image.SelectedValue == "antigravity:image" && (string)model.SelectedValue == "automatic");
+                    Check(Field<bool>(view, "codexDirty") && Field<TextBlock>(view, "routingStatus").Text == status);
+                    busy.Invoke(view, new object[] { false });
+                    box.IsChecked = true;
+                    Click(view, "RoutingRefresh");
+                    Check(box.IsChecked == false);
+                    Toggle(box);
+                    Check(saved && box.IsChecked == true);
+                    Check(calls.SequenceEqual(new[] { "budget-limit {}", "budget-limit {\"Enabled\":false}", "budget-status ",
+                        "budget-limit {}", "budget-limit {\"Enabled\":true}", "budget-status " }));
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Budget limit rejects offline, malformed and mismatched replies and serializes clicks", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    var box = Field<CheckBox>(view, "budgetLimit");
+                    var note = Field<TextBlock>(view, "budgetLimitNote");
+                    string reply = null;
+                    view.BudgetRequest = (command, input, token) => Task.FromResult(reply);
+                    Click(view, "RoutingNav");
+                    Check(!box.IsEnabled && note.Text.Contains("無法讀取"));
+                    reply = Json.Encode(new { Ok = true, Enabled = true, Error = "" });
+                    Click(view, "RoutingRefresh");
+                    var pending = new TaskCompletionSource<string>();
+                    int writes = 0;
+                    view.BudgetRequest = (command, input, token) => { writes++; return pending.Task; };
+                    Toggle(box);
+                    Check(!box.IsEnabled && note.Text.Contains("正在儲存"));
+                    box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                    Click(view, "RoutingNav");
+                    Check(writes == 1);
+                    pending.SetResult(null);
+                    box.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(box.IsEnabled && box.IsChecked == true && note.Text.Contains("無法確認"));
+                    foreach (string failed in new[] { "invalid", "{\"Ok\":true,\"Error\":\"\"}", "{\"Ok\":false,\"Enabled\":false,\"Error\":\"\"}",
+                        "{\"Ok\":true,\"Enabled\":\"false\",\"Error\":\"\"}", "{\"Ok\":true,\"Enabled\":false,\"Error\":\"failed\"}", reply })
+                    {
+                        view.BudgetRequest = (command, input, token) => Task.FromResult(failed);
+                        Toggle(box);
+                        Check(box.IsChecked == true && box.IsEnabled && note.Text.Contains("無法確認"));
+                    }
+                    view.BudgetRequest = (command, input, token) => { throw new InvalidOperationException(); };
+                    Click(view, "RoutingRefresh");
+                    Check(!box.IsEnabled && box.IsChecked == true && note.Text.Contains("無法讀取"));
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Budget limit suppresses stale secondary alerts and pauses while preserving usage and primary planning", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    var legacy = Json.Decode<BudgetAccount>("{\"Account\":\"secondary-id\",\"Role\":\"secondary\",\"Day\":\"today\",\"Paused\":true}");
+                    Check(legacy.LimitEnabled && legacy.SecondaryPaused);
+                    var primary = new BudgetAccount { Account = "primary-id", Role = "primary", Day = "today", LimitEnabled = false,
+                        Fresh = true, ApiRemaining = 82, DailyAvailable = 70, ReserveDays = 1, Warn = true };
+                    Check(primary.NeedsWarning);
+                    primary.Acknowledged = true;
+                    var disabled = new BudgetAccount { Account = legacy.Account, Role = legacy.Role, Day = legacy.Day, LimitEnabled = false,
+                        Fresh = true, ApiRemaining = 37, DailyAvailable = 1, ReserveDays = 3, Paused = true, Warn = true };
+                    var old = new TaskCompletionSource<string>();
+                    int reads = 0;
+                    string before = Json.Encode(new { Day = "today", Accounts = new[] { primary, legacy } });
+                    string after = Json.Encode(new { Day = "today", Accounts = new[] { primary, disabled } });
+                    view.BudgetRequest = (command, input, token) => {
+                        if (command == "budget-limit") return Task.FromResult(Json.Encode(new { Ok = true, Enabled = input == "{}", Error = "" }));
+                        reads++;
+                        return reads == 2 ? old.Task : Task.FromResult(reads == 1 ? before : after);
+                    };
+                    Click(view, "RoutingNav");
+                    Click(view, "BudgetPlan");
+                    var refresh = typeof(MainView).GetMethod("RefreshBudget", PrivateInstance);
+                    refresh.Invoke(view, new object[] { "budget-status" });
+                    var allow = Button(view, "BudgetAllow");
+                    Check(allow.Visibility == Visibility.Visible);
+                    var stale = new Window();
+                    bool closed = false;
+                    stale.Closed += delegate {
+                        closed = true;
+                        typeof(MainView).GetField("budgetDialog", PrivateInstance).SetValue(view, null);
+                    };
+                    typeof(MainView).GetField("budgetDialog", PrivateInstance).SetValue(view, stale);
+                    typeof(MainView).GetField("budgetDialogAccount", PrivateInstance).SetValue(view, legacy);
+                    refresh.Invoke(view, new object[] { "budget-status" });
+                    var box = Field<CheckBox>(view, "budgetLimit");
+                    Toggle(box);
+                    Check(closed && allow.Visibility == Visibility.Collapsed && reads == 2);
+                    old.SetResult(before);
+                    box.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(reads == 3 && box.IsChecked == false && ((TextBlock)view.Window.FindName("BudgetStatus")).Text.Contains("已關閉"));
+                    Check(!(bool)typeof(MainView).GetMethod("IsBudgetSecondaryPaused", PrivateInstance).Invoke(view, new object[] { legacy.Account }));
+                    Check(!disabled.NeedsWarning && allow.Visibility == Visibility.Collapsed && Field<Window>(view, "budgetDialog") == null);
+                    var rows = ((StackPanel)view.Window.FindName("BudgetEditors")).Children.Cast<DockPanel>()
+                        .Select(row => ((StackPanel)row.Children[1]).Children.OfType<TextBlock>().Last().Text).ToArray();
+                    Check(rows[0].Contains("今日可用 70%") && rows[1].Contains("API 剩餘 37%") && rows[1].Contains("已關閉") && !rows[1].Contains("今日可用"));
                 }
                 finally { view.Window.Close(); }
             });

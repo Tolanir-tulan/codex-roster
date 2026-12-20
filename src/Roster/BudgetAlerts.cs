@@ -15,6 +15,11 @@ namespace CodexAccountSwitcher
 {
     public sealed class BudgetAccount
     {
+        public BudgetAccount() { LimitEnabled = true; }
+        public bool LimitEnabled { get; set; }
+        internal bool LimitDisabled { get { return Role == "secondary" && !LimitEnabled; } }
+        internal bool SecondaryPaused { get { return Role == "secondary" && LimitEnabled && Paused && !Override; } }
+        internal bool NeedsWarning { get { return !LimitDisabled && Warn && !Acknowledged; } }
         public string Account { get; set; }
         public string Role { get; set; }
         public string Day { get; set; }
@@ -58,9 +63,12 @@ namespace CodexAccountSwitcher
         private readonly WakeActivity budgetWakeActivity = new WakeActivity();
         private Window budgetDialog;
         private BudgetAccount budgetDialogAccount;
+        internal Func<string, string, CancellationToken, Task<string>> BudgetRequest { get; set; }
+        private const string LimitOffStatus = "副 Codex 用量限制已關閉。";
 
         private void InitializeBudgetAlerts()
         {
+            if (!demo) BudgetRequest = BridgeQuotaReader.RoutingAsync;
             Click("BudgetPlan", delegate {
                 var panel = Element<StackPanel>("BudgetPanel");
                 bool show = panel.Visibility != Visibility.Visible;
@@ -107,7 +115,7 @@ namespace CodexAccountSwitcher
         }
         private bool IsBudgetSecondaryPaused(string accountId)
         {
-            return budgetAccounts.Any(a => a != null && a.Account == accountId && a.Role == "secondary" && a.Day == budgetActiveDay && a.Paused && !a.Override);
+            return budgetAccounts.Any(a => a != null && a.Account == accountId && a.Day == budgetActiveDay && a.SecondaryPaused);
         }
         private bool BudgetPrimaryPreferred(string accountId)
         {
@@ -119,16 +127,39 @@ namespace CodexAccountSwitcher
             var row = List.Items.Cast<AccountRow>().FirstOrDefault(r => r.Account != null && r.Account.Id == account.Account);
             return row == null ? (account.Role == "secondary" ? "副帳號" : "主帳號") : row.Account.DisplayName;
         }
+        private async Task SyncBudgetLimit(bool enabled, bool saved)
+        {
+            bool changed = false;
+            foreach (var account in budgetAccounts.Where(a => a.Role == "secondary" && a.LimitEnabled != enabled))
+            {
+                changed = true;
+                account.LimitEnabled = enabled;
+                // A previous pause or warning cannot be reused when the limit is turned back on.
+                account.Paused = account.Override = account.Warn = false;
+            }
+            if (saved || changed) await RefreshAfterBudgetEdit();
+            else if (!budgetAccounts.Any(a => a.Role == "secondary"))
+                Element<TextBlock>("BudgetStatus").Text = enabled ? "尚無副帳號預算狀態。" : LimitOffStatus;
+        }
+
+        private async Task RefreshAfterBudgetEdit()
+        {
+            budgetRevision++;
+            PresentBudget();
+            if (budgetBusy) budgetWakeCommand = budgetWakeCommand ?? "budget-status";
+            else await RefreshBudget();
+        }
+
         private async Task RefreshBudget(string command = "budget-status")
         {
-            if (demo || budgetLifetime.IsCancellationRequested) return;
+            if (BudgetRequest == null || budgetLifetime.IsCancellationRequested) return;
             if (budgetBusy) { if (command != "budget-status" && (command == "budget-wake-rest" || budgetWakeCommand == null)) budgetWakeCommand = command; return; }
             budgetBusy = true;
-            int revision = weeklyEditRevision;
+            int revision = budgetRevision;
             try
             {
-                string raw = await BridgeQuotaReader.RoutingAsync(command, null, budgetLifetime.Token);
-                if (budgetLifetime.IsCancellationRequested || revision != weeklyEditRevision) return;
+                string raw = await BudgetRequest(command, null, budgetLifetime.Token);
+                if (budgetLifetime.IsCancellationRequested || revision != budgetRevision) return;
                 var response = String.IsNullOrEmpty(raw) ? null : Json.Decode<BudgetResponse>(raw);
                 if (response == null || !String.IsNullOrEmpty(response.Error) || String.IsNullOrEmpty(response.Day) || response.Accounts == null)
                 {
@@ -138,32 +169,40 @@ namespace CodexAccountSwitcher
                 }
                 budgetActiveDay = response.Day;
                 budgetAccounts = response.Accounts.Where(a => a != null && a.Day == budgetActiveDay).ToArray();
+                var secondary = budgetAccounts.FirstOrDefault(a => a.Role == "secondary");
+                if (secondary != null && !budgetLimitBusy)
+                {
+                    budgetLimitEnabled = secondary.LimitEnabled;
+                    budgetLimit.IsChecked = secondary.LimitEnabled;
+                }
                 PresentBudget();
             }
             catch (OperationCanceledException) { }
-            catch (Exception) { if (!budgetLifetime.IsCancellationRequested) BudgetRefreshFailed(); }
+            catch (Exception) { if (!budgetLifetime.IsCancellationRequested && revision == budgetRevision) BudgetRefreshFailed(); }
             finally { budgetBusy = false; DrainBudgetWake(); }
         }
 
         private void BudgetRefreshFailed()
         {
             Element<Button>("BudgetAllow").Visibility = Visibility.Collapsed;
-            Element<TextBlock>("BudgetStatus").Text = "無法更新每日預算，請稍後再試。";
+            Element<TextBlock>("BudgetStatus").Text = (budgetLimitEnabled == false ? LimitOffStatus : "") + "無法更新每日預算，請稍後再試。";
             Element<StackPanel>("BudgetEditors").Visibility = Visibility.Collapsed;
         }
 
         private void PresentBudget()
         {
+            UpdateRecommendation();
             Element<StackPanel>("BudgetEditors").Visibility = Visibility.Visible;
             RenderBudgetEditors();
             var secondary = budgetAccounts.FirstOrDefault(a => a.Role == "secondary");
-            Element<TextBlock>("BudgetStatus").Text = secondary == null ? "尚無副帳號預算狀態。" :
+            bool disabled = secondary == null ? budgetLimitEnabled == false : secondary.LimitDisabled;
+            Element<TextBlock>("BudgetStatus").Text = disabled ? LimitOffStatus : secondary == null ? "尚無副帳號預算狀態。" :
                 BudgetName(secondary) + (secondary.Override ? "：今天已允許使用。" : secondary.Paused ? "：已達每日預算門檻，暫停使用。" : "：目前未因每日預算暫停。");
-            Element<Button>("BudgetAllow").Visibility = secondary != null && secondary.Paused && !secondary.Override ? Visibility.Visible : Visibility.Collapsed;
-            if (budgetDialog != null && (budgetDialogAccount.Day != budgetActiveDay || !budgetAccounts.Any(a => a.Account == budgetDialogAccount.Account && a.Role == budgetDialogAccount.Role && a.EffectiveReset == budgetDialogAccount.EffectiveReset && a.Day == budgetDialogAccount.Day && a.Warn && !a.Acknowledged))) budgetDialog.Close();
+            Element<Button>("BudgetAllow").Visibility = secondary != null && secondary.SecondaryPaused ? Visibility.Visible : Visibility.Collapsed;
+            if (budgetDialog != null && (budgetDialogAccount.Day != budgetActiveDay || !budgetAccounts.Any(a => a.Account == budgetDialogAccount.Account && a.Role == budgetDialogAccount.Role && a.EffectiveReset == budgetDialogAccount.EffectiveReset && a.Day == budgetDialogAccount.Day && a.NeedsWarning))) budgetDialog.Close();
             if (budgetDialog == null)
             {
-                var warning = budgetAccounts.FirstOrDefault(a => a.Warn && !a.Acknowledged);
+                var warning = budgetAccounts.FirstOrDefault(a => a.NeedsWarning);
                 if (warning != null) ShowBudgetWarning(warning);
             }
         }
@@ -223,7 +262,7 @@ namespace CodexAccountSwitcher
             { return owner == Primary ? "primary" : owner == Secondary ? "secondary" : "unassigned"; }
         }
 
-        private int weeklyEditRevision;
+        private int budgetRevision;
         private ResetSnapshot resetSnapshot;
         private readonly DispatcherTimer resetExpiry = new DispatcherTimer();
 
@@ -309,7 +348,7 @@ namespace CodexAccountSwitcher
                 string name = BudgetName(row);
                 var reported = LocalReset(row.ReportedReset);
                 var line = new QuotaLine { Owner = row.Account, Pool = "codex", Window = "weekly",
-                    Title = role + " · " + (name == role ? row.Account.Substring(0, 8) : name) + " · 每週",
+                    Title = role + " · " + (name == role ? row.Account.Substring(0, Math.Min(8, row.Account.Length)) : name) + " · 每週",
                     ReportedReset = row.ReportedReset, Reset = reported.HasValue ? reported.Value.ToString("MM/dd HH:mm") : "" };
                 ApplyReset(line);
                 var button = new Button { Content = line.ResetText, Foreground = RosterTheme.Primary,
@@ -319,7 +358,7 @@ namespace CodexAccountSwitcher
                 summary.Children.Add(new TextBlock { Text = line.Title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
                 summary.Children.Add(new TextBlock { Foreground = RosterTheme.Muted, TextWrapping = TextWrapping.Wrap,
                     Text = (row.Fresh ? "API 剩餘 " : "上次剩餘 ") + (row.ApiRemaining.HasValue ? row.ApiRemaining.Value.ToString("0.##") + "%" : "未知")
-                    + (row.HasFiveHour == true ? "    含 5 小時額度，免用每日預留規則" : row.DailyAvailable.HasValue ?
+                    + (row.LimitDisabled ? "    用量限制已關閉" : row.HasFiveHour == true ? "    含 5 小時額度，免用每日預留規則" : row.DailyAvailable.HasValue ?
                        String.Format("    預留 {0} 天 × 12%    今日可用 {1:0.##}%", row.ReserveDays, row.DailyAvailable) : "    資料不足，暫無每日規劃") });
                 var dock = new DockPanel { Margin = new Thickness(0,12,0,0) };
                 DockPanel.SetDock(button, Dock.Right);
@@ -403,12 +442,7 @@ namespace CodexAccountSwitcher
                     ShowQuotaCards(quotaCards);
                     if (dialog.IsVisible) dialog.Close();
                     if (!demo && line.Pool == "codex" && line.Window == "weekly" && expectedRole != "unassigned")
-                    {
-                        weeklyEditRevision++;
-                        PresentBudget();
-                        if (budgetBusy) budgetWakeCommand = budgetWakeCommand ?? "budget-status";
-                        else await RefreshBudget();
-                    }
+                        await RefreshAfterBudgetEdit();
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception) { feedback.Text = "無法確認儲存結果，請重新整理。"; }
@@ -470,7 +504,7 @@ namespace CodexAccountSwitcher
         private async Task AllowBudget()
         {
             if (demo || budgetBusy || budgetLifetime.IsCancellationRequested) return;
-            var account = budgetAccounts.FirstOrDefault(a => a.Role == "secondary" && a.Day == budgetActiveDay && a.Paused && !a.Override);
+            var account = budgetAccounts.FirstOrDefault(a => a.Day == budgetActiveDay && a.SecondaryPaused);
             if (account == null) return;
             budgetBusy = true; Element<Button>("BudgetAllow").IsEnabled = false;
             bool success = false;

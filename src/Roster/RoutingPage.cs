@@ -127,6 +127,12 @@ namespace CodexAccountSwitcher
         private RoutingResponse routingData;
         private readonly List<RoutingRule> routingRules = new List<RoutingRule>();
         private StackPanel routingRows;
+        private readonly StackPanel routingDefaults = new StackPanel(), routingDetails = new StackPanel();
+        private Grid codexFields;
+        private CheckBox budgetLimit;
+        private TextBlock budgetLimitNote;
+        private bool budgetLimitBusy;
+        private bool? budgetLimitEnabled;
         private ComboBox routingImage, routingPrimary, routingSecondary;
         private bool routingProfileChanging;
         private string previousPrimary, previousSecondary;
@@ -226,11 +232,11 @@ namespace CodexAccountSwitcher
             refreshRouting = Element<Button>("RoutingRefresh");
             refreshRouting.Click += async delegate {
                 RefreshBridgeTasks();
-                if (!routingBusy) await LoadRouting(true);
+                if (!routingBusy) await Task.WhenAll(UpdateBudgetLimit(), LoadRouting(true));
             };
-            var panel = Element<StackPanel>("RoutingContent");
-            var defaults = new StackPanel();
-            panel.Children.Add(RoutingCard(defaults));
+            var content = Element<StackPanel>("RoutingContent");
+            var defaults = routingDefaults;
+            content.Children.Add(RoutingCard(defaults));
             defaults.Children.Add(Caption("Codex 帳號", 17, true));
             var hint = Caption("只影響新分派的工作，不會切換桌面登入。");
             hint.Margin = new Thickness(0, 4, 0, 13);
@@ -245,8 +251,10 @@ namespace CodexAccountSwitcher
             var image = Field("預設圖片模型", routingImage);
             image.Margin = new Thickness(0, 14, 0, 0);
             defaults.Children.Add(image);
-            InitializeCodexModels(panel);
+            InitializeCodexModels(content);
 
+            var panel = routingDetails;
+            content.Children.Add(panel);
             var claude = new StackPanel();
             claude.Children.Add(Caption("獨立 Claude Code", 15, true));
             claudeState = Caption("");
@@ -487,11 +495,25 @@ namespace CodexAccountSwitcher
             var body = new StackPanel();
             panel.Children.Add(RoutingCard(body));
             body.Children.Add(Caption("副 Codex 文字任務設定", 16, true));
+            const string help = "只控制 Roster 在剩餘額度降至預留量時自動暫停副 Codex。平台額度限制仍有效。";
+            budgetLimit = new CheckBox { Name = "BudgetLimit", Content = "啟用用量限制", IsChecked = true, IsEnabled = false,
+                Foreground = RosterTheme.Ink, FontWeight = FontWeights.SemiBold, Cursor = System.Windows.Input.Cursors.Hand,
+                VerticalAlignment = VerticalAlignment.Center, Opacity = 0.6 };
+            budgetLimit.IsEnabledChanged += delegate { budgetLimit.Opacity = budgetLimit.IsEnabled ? 1 : 0.6; };
+            System.Windows.Automation.AutomationProperties.SetHelpText(budgetLimit, help);
+            budgetLimit.Click += async delegate { await UpdateBudgetLimit(budgetLimit.IsChecked); };
+            budgetLimitNote = Caption(demo ? "示範模式，無法儲存。" : "正在讀取…");
+            budgetLimitNote.Margin = new Thickness(12, 0, 0, 0);
+            var limitRow = new DockPanel { Margin = new Thickness(0, 12, 0, 4) };
+            limitRow.Children.Add(budgetLimit);
+            limitRow.Children.Add(budgetLimitNote);
+            body.Children.Add(limitRow);
+            body.Children.Add(Caption(help));
             codexModel = new ComboBox { SelectedValuePath = "Id" };
             codexEffort = new ComboBox { SelectedValuePath = "Id" };
-            var fields = Pair(Field("模型版本", codexModel), Field("推理強度", codexEffort));
-            fields.Margin = new Thickness(0, 9, 0, 6);
-            body.Children.Add(fields);
+            codexFields = Pair(Field("模型版本", codexModel), Field("推理強度", codexEffort));
+            codexFields.Margin = new Thickness(0, 12, 0, 6);
+            body.Children.Add(codexFields);
             codexModelNote = Caption("");
             body.Children.Add(codexModelNote);
             codexModel.SelectionChanged += delegate {
@@ -502,6 +524,47 @@ namespace CodexAccountSwitcher
                 CodexSelectionChanged();
             };
             codexEffort.SelectionChanged += delegate { if (!bindingCodex) CodexSelectionChanged(); };
+        }
+
+        private async Task UpdateBudgetLimit(bool? requested = null)
+        {
+            if (BudgetRequest == null || budgetLimitBusy || budgetLifetime.IsCancellationRequested) return;
+            bool saving = requested.HasValue;
+            if (saving && !budgetLimit.IsEnabled) return;
+            budgetLimitBusy = true;
+            budgetLimit.IsEnabled = false;
+            budgetLimitNote.Foreground = RosterTheme.Muted;
+            budgetLimitNote.Text = saving ? "正在儲存…" : "正在讀取…";
+            bool confirmed = false;
+            try
+            {
+                string input = saving ? Json.Encode(new { Enabled = requested.Value }) : "{}";
+                string raw = await BudgetRequest("budget-limit", input, budgetLifetime.Token);
+                if (budgetLifetime.IsCancellationRequested) return;
+                var result = String.IsNullOrWhiteSpace(raw) ? null : Json.Object(raw);
+                object ok, enabled, error;
+                // An older Bridge may return no setting. Only accept an explicit boolean acknowledgement.
+                if (result == null || !result.TryGetValue("Ok", out ok) || !true.Equals(ok) ||
+                    !result.TryGetValue("Enabled", out enabled) || !(enabled is bool) ||
+                    (saving && requested.Value != (bool)enabled) ||
+                    !result.TryGetValue("Error", out error) || (error as string) != "") return;
+                budgetLimitEnabled = (bool)enabled;
+                confirmed = true;
+                budgetLimitNote.Text = saving ? "已儲存" : "切換後立即儲存";
+            }
+            catch (Exception) { /* Keep the last confirmed state on a failed or malformed reply. */ }
+            finally
+            {
+                budgetLimitBusy = false;
+                budgetLimit.IsChecked = budgetLimitEnabled ?? true;
+                budgetLimit.IsEnabled = confirmed || (saving && budgetLimitEnabled.HasValue);
+                if (!confirmed && !budgetLifetime.IsCancellationRequested)
+                {
+                    budgetLimitNote.Foreground = RosterTheme.Warning;
+                    budgetLimitNote.Text = saving ? "無法確認儲存結果，請重新整理後再試。" : "無法讀取用量限制，請確認 AI Bridge 版本與連線後重新整理。";
+                }
+            }
+            if (confirmed) await SyncBudgetLimit(budgetLimitEnabled.Value, saving);
         }
 
         private static string ChoiceId(ComboBox control)
@@ -672,7 +735,8 @@ namespace CodexAccountSwitcher
                 b.Background = selected ? RosterTheme.Primary : Brushes.Transparent;
                 b.Foreground = selected ? Brushes.White : RosterTheme.Ink;
             }
-            if (!routingBusy) await LoadRouting(routingData != null);
+            if (!routingBusy) await Task.WhenAll(UpdateBudgetLimit(), LoadRouting(routingData != null));
+            else await UpdateBudgetLimit();
         }
 
         private static RoutingResponse DemoRouting()
@@ -759,11 +823,17 @@ namespace CodexAccountSwitcher
             previousPrimary = ((RoutingOption)routingPrimary.SelectedItem).Id;
             previousSecondary = ((RoutingOption)routingSecondary.SelectedItem).Id;
         }
+        private void SetRoutingBusy(bool busy)
+        {
+            routingBusy = busy;
+            // The role limit is independent of the account, model catalogue and rule drafts.
+            routingDefaults.IsEnabled = codexFields.IsEnabled = routingDetails.IsEnabled = refreshRouting.IsEnabled = !busy;
+            routingSave.IsEnabled = !busy && routingData != null;
+        }
+
         private async Task LoadRouting(bool preserveEdits = false)
         {
-            var content = Element<StackPanel>("RoutingContent");
-            refreshRouting.IsEnabled = routingSave.IsEnabled = content.IsEnabled = false;
-            routingBusy = true;
+            SetRoutingBusy(true);
             routingStatus.Text = "正在讀取設定…";
             try
             {
@@ -785,12 +855,7 @@ namespace CodexAccountSwitcher
                     routingDirty || codexDirty ? "有尚未儲存的變更" : "已載入設定";
             }
             catch { routingStatus.Text = "無法讀取模型與規則，請稍後再試。"; }
-            finally
-            {
-                content.IsEnabled = refreshRouting.IsEnabled = true;
-                routingSave.IsEnabled = routingData != null;
-                routingBusy = false;
-            }
+            finally { SetRoutingBusy(false); }
         }
         private static ComboBox RoutingChoice(IEnumerable<RoutingOption> options, string value, Action<string> changed)
         {
@@ -965,9 +1030,7 @@ namespace CodexAccountSwitcher
             bool changedProfile = (routingData.Settings.SecondaryProfile ?? "") != secondary || (routingData.Settings.PrimaryProfile ?? "") != primary;
             if (!changedProfile && codexDirty && !CodexSelectionValid())
             { routingStatus.Text = "請確認副 Codex 的模型與推理強度。"; codexModel.BringIntoView(); return; }
-            var content = Element<StackPanel>("RoutingContent");
-            refreshRouting.IsEnabled = routingSave.IsEnabled = content.IsEnabled = false;
-            routingBusy = true;
+            SetRoutingBusy(true);
             routingStatus.Text = "正在儲存設定…";
             try
             {
@@ -993,11 +1056,7 @@ namespace CodexAccountSwitcher
                 routingStatus.Text = "設定已儲存。";
             }
             catch { routingStatus.Text = "儲存失敗，請稍後再試。"; }
-            finally
-            {
-                refreshRouting.IsEnabled = routingSave.IsEnabled = content.IsEnabled = true;
-                routingBusy = false;
-            }
+            finally { SetRoutingBusy(false); }
         }
     }
 }
