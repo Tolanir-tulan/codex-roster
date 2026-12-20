@@ -144,7 +144,10 @@ namespace CodexAccountSwitcher
         {
             bool canceled = token.IsCancellationRequested || error is OperationCanceledException;
             var userError = canceled ? null : error as UserError;
-            SetUsageFailure(userError == null ? null : userError.Message, canceled);
+            string message = userError == null ? null : userError.Message;
+            if (!canceled && (String.IsNullOrWhiteSpace(message) || message == MissingUserErrorMessage || message == UsageSession.Unavailable))
+                message = signInRequired ? null : UsageSession.Unavailable;
+            SetUsageFailure(message, canceled);
         }
         public void UsageFailed(string message)
         {

@@ -841,11 +841,15 @@ namespace CodexAccountSwitcher
                     view.RefreshDueRows((account, token) => Task.FromResult<AccountUsage>(null)).GetAwaiter().GetResult();
                     Check(first.UsageNote == steps && !first.DueForRefresh(DateTimeOffset.UtcNow));
                     retry.SetValue(first, DateTimeOffset.MinValue);
-                    const string limited = "查詢次數過多，請稍後重試。";
+                    view.RefreshDueRows((account, token) => { throw new UserError(UsageSession.Unavailable); }).GetAwaiter().GetResult();
+                    Check(first.AvailabilityText == "需要重新登入" && first.UsageNote == steps);
+                    retry.SetValue(first, DateTimeOffset.MinValue);
+                    const string limited = "查詢過於頻繁，請稍後重試。";
                     view.RefreshDueRows((account, token) => { throw new UserError(limited); }).GetAwaiter().GetResult();
                     Check(first.UsageNote.Contains(limited) && first.AvailabilityText == "狀態未知 · 請更新額度");
 
                     first.UsageFailed(new UserError(UsageSession.SignInRequired), CancellationToken.None);
+                    first.UsageFailed(new UserError(UsageSession.Unavailable), CancellationToken.None);
                     var same = Account.Parse(first.Account.Auth);
                     view.RebuildRows(new[] { second.Account, same }, second.Account.Id);
                     Check(ReferenceEquals(list.Items[1], first) && first.AvailabilityText == "需要重新登入");
@@ -860,6 +864,8 @@ namespace CodexAccountSwitcher
                     var fresh = (AccountRow)list.Items[1];
                     Check(fresh.AvailabilityText == "狀態未知 · 請更新額度" && fresh.UsageNote == "尚未查詢額度");
                     Check(fresh.DueForRefresh(DateTimeOffset.UtcNow) && ReferenceEquals(list.SelectedItem, second));
+                    fresh.UsageFailed(new UserError(UsageSession.Unavailable), CancellationToken.None);
+                    Check(fresh.AvailabilityText == "狀態未知 · 請更新額度" && fresh.UsageNote == UsageSession.Unavailable);
                 }
                 finally { view.Window.Close(); }
             });
@@ -883,6 +889,11 @@ namespace CodexAccountSwitcher
                     var failed = view.QuerySavedUsage(row.Account, CancellationToken.None, (account, token) => { throw error; });
                     Check(failed.IsFaulted && ReferenceEquals(failed.Exception.InnerException, error));
                     Check(title.Text == "需要重新登入" && note.Text.Contains("＋ 新增帳號") && !note.Text.Contains(title.Text));
+                    var steps = note.Text;
+                    var retry = view.QuerySavedUsage(row.Account, CancellationToken.None,
+                        (account, token) => { throw new UserError(UsageSession.Unavailable); });
+                    Check(retry.IsFaulted && retry.Exception.InnerException is UserError);
+                    Check(title.Text == "需要重新登入" && note.Text == steps);
                     var sample = new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 80 }, FetchedAt = DateTimeOffset.UtcNow };
                     view.QuerySavedUsage(row.Account, CancellationToken.None, (account, token) => Task.FromResult(sample)).GetAwaiter().GetResult();
                     Check(title.Text == "額度可用" && !note.Text.Contains("新增帳號") && row.Usage == sample);
@@ -905,9 +916,14 @@ namespace CodexAccountSwitcher
                 Check(row.AvailabilityText == "查詢中");
                 row.UsageFailed(new InvalidOperationException("private"), token);
                 Check(row.AvailabilityText == "需要重新登入" && row.UsageNote == steps);
-                foreach (string reason in new[] { "查詢次數過多，請稍後重試。", "查詢使用上限逾時，請稍後重試。",
-                    "請確認網路連線後重試。", "目前的 Codex 登入工具不支援額度查詢。", UsageSession.SignInRequired + "（不同錯誤）" })
+                foreach (string reason in new[] { "查詢過於頻繁，請稍後重試。", "查詢使用上限逾時，請稍後重試。",
+                    "此帳號或工作區沒有查詢使用上限的權限。", "使用上限查詢服務暫時異常，請稍後重試。",
+                    "無法連線至使用上限查詢服務，請確認網路連線後重試。", "目前的 Codex 登入工具不支援額度查詢。請更新 Codex 後重試。",
+                    UsageSession.SignInRequired + "（不同錯誤）" })
                 {
+                    row.UsageFailed(new UserError(UsageSession.SignInRequired), token);
+                    row.UsageFailed(new UserError(UsageSession.Unavailable), token);
+                    Check(row.AvailabilityText == "需要重新登入" && row.UsageNote == steps);
                     row.UsageFailed(new UserError(reason), token);
                     Check(row.AvailabilityText == "狀態未知 · 請更新額度" && row.UsageNote == reason);
                 }
@@ -921,13 +937,13 @@ namespace CodexAccountSwitcher
             test("Saved quota errors hide exception details and ignore canceled or blank user messages", delegate
             {
                 var row = new AccountRow();
-                foreach (var failure in new Exception[] { new Exception(UsageSession.SignInRequired), new UserError(null), new UserError("  "),
+                foreach (var failure in new Exception[] { new UserError(UsageSession.Unavailable), new Exception(UsageSession.SignInRequired), new UserError(null), new UserError("  "),
                     new OperationCanceledException("secret"), new Exception("secret", new UserError(UsageSession.SignInRequired)) })
                 {
                     row.BeginUsage();
                     row.UsageFailed(failure, CancellationToken.None);
                     Check(row.AvailabilityText == "狀態未知 · 請更新額度" && !String.IsNullOrWhiteSpace(row.UsageNote));
-                    Check(row.UsageNote == (failure is OperationCanceledException ? "查詢已取消，請重新更新額度。" : "暫時無法查詢，請稍後重試。"));
+                    Check(row.UsageNote == (failure is OperationCanceledException ? "查詢已取消，請重新更新額度。" : UsageSession.Unavailable));
                 }
                 row.UsageFailed(new UserError(UsageSession.SignInRequired), new CancellationToken(true));
                 Check(row.UsageNote.Contains("取消") && row.AvailabilityText == "狀態未知 · 請更新額度");

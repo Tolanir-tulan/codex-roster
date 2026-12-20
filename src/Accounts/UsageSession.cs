@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -14,7 +15,12 @@ namespace CodexAccountSwitcher
     // In particular, it must never refresh or replace a saved account's credentials.
     public sealed class UsageSession : IDisposable
     {
-        private const string Unavailable = "無法查詢使用上限。請確認網路連線與 Codex 版本後重試。";
+        internal const string Unavailable = "暫時無法查詢使用上限，請稍後重試。";
+        private const string Forbidden = "此帳號或工作區沒有查詢使用上限的權限。";
+        private const string TooManyRequests = "查詢過於頻繁，請稍後重試。";
+        private const string ServiceFailure = "使用上限查詢服務暫時異常，請稍後重試。";
+        private const string NetworkFailure = "無法連線至使用上限查詢服務，請確認網路連線後重試。";
+        private const string TimedOut = "查詢使用上限逾時，請稍後重試。";
         private const string Unsupported = "目前的 Codex 登入工具不支援額度查詢。請更新 Codex 後重試。";
         internal const string SignInRequired = "請按「＋ 新增帳號」，重新登入同一帳號並選擇原工作區。無需先刪除帳號。";
         private const string RefreshMethod = "account/chatgptAuthTokens/refresh";
@@ -185,7 +191,7 @@ namespace CodexAccountSwitcher
             {
                 cancellation.ThrowIfCancellationRequested();
                 if (timeout != null && timeout.IsCancellationRequested)
-                    throw new UserError("查詢使用上限逾時，請稍後重試。");
+                    throw new UserError(TimedOut);
                 if (lifetime.IsCancellationRequested) throw new OperationCanceledException("查詢已取消。");
                 if (error is UserError) throw;
                 throw new UserError(Unavailable);
@@ -200,16 +206,26 @@ namespace CodexAccountSwitcher
 
         // Require HTTP context for numbers and word delimiters that exclude IDs and URL components.
         private const string SignalStart = @"(?:^|[\s([{""'])";
-        private const string SignalEnd = @"(?=$|[\s)\]}""',.:;。，])";
-        private const string TokenName = @"(?:(?:access|refresh|auth)[ _-])?token";
+        private const string SignalEnd = @"(?=$|[\s)\]}""',:;。，]|\.(?!\w))";
+        private const string TokenName = @"(?:(?:(?:access|refresh|auth)[ _-])?token|credentials?)";
         private const RegexOptions ErrorOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-        private static readonly Regex HttpStatus = new Regex(SignalStart +
-            @"(?:http(?:/\d(?:\.\d)?)?(?:\s+error)?(?:\s+status)?|status)(?:[ _-]?code)?[\s:=]+([45][0-9]{2})" + SignalEnd, ErrorOptions);
+        private static readonly Regex HttpStatus = new Regex(SignalStart + @"(?:" +
+            @"(?:http(?:/\d(?:\.\d)?)?(?:\s+error)?(?:\s+status)?|status)(?:[ _-]?code)?[\s:=]+(?<status>[45][0-9]{2})|" +
+            @"(?<status>401):?\s+unauthorized|(?<status>403):?\s+forbidden|(?<status>408):?\s+request timeout|" +
+            @"(?<status>429):?\s+too many requests|(?<status>500):?\s+internal server error|(?<status>502):?\s+bad gateway|" +
+            @"(?<status>503):?\s+service unavailable|(?<status>504):?\s+gateway timeout)" + SignalEnd, ErrorOptions);
+        private static readonly Regex TimeoutError = new Regex(SignalStart +
+            @"(?:(?:request|connection|operation|gateway)[ _-])?(?:timed?[ _-]?out|deadline[ _-]exceeded|etimedout)" + SignalEnd, ErrorOptions);
+        private static readonly Regex NetworkError = new Regex(SignalStart + @"(?:" +
+            @"network[ _-](?:error|failure|unavailable|request failed|(?:is )?(?:unreachable|down))|" +
+            @"connect(?:ion)?[ _-](?:error|failure|failed|refused|reset|closed|lost|aborted)|" +
+            @"(?:failed|unable) to connect|error (?:trying to connect|sending request for url)|dns (?:error|(?:lookup|resolution) failed)|" +
+            @"econnreset|econnrefused|enetunreach|enotfound)" + SignalEnd, ErrorOptions);
         private static readonly Regex AuthenticationError = new Regex(SignalStart + @"(?:" +
             @"unauthorized|unauthenticated|invalid_grant|refresh_token_reused|" +
             @"(?:invalid|expired|revoked)[ _-]" + TokenName + "|" +
             TokenName + @"[ _-](?:(?:is|has(?: been)?|was) )?(?:invalid(?:ated)?|expired|revoked|已失效|已過期)|" +
-            "(?:" + TokenName + @"[ _-])?refresh[ _-](?:is )?required|refresh token required|" +
+            TokenName + @"[ _-]refresh[ _-](?:is )?required|refresh token required|" +
             @"token (?:needs to be refreshed|requires refresh)|requires token refresh|please refresh (?:your )?" + TokenName + "|" +
             @"(?:re)?authentication[ _-]required|(?:sign[ -]?in|log[ -]?in) again|" + RefreshMethod + ")" + SignalEnd, ErrorOptions);
 
@@ -219,6 +235,18 @@ namespace CodexAccountSwitcher
             return detail != null && detail.TryGetValue(name, out value) ? Convert.ToString(value, CultureInfo.InvariantCulture) : "";
         }
 
+        private static string HttpFailure(string status)
+        {
+            switch (status)
+            {
+                case "401": return SignInRequired;
+                case "403": return Forbidden;
+                case "408": return TimedOut;
+                case "429": return TooManyRequests;
+                default: return status[0] == '5' ? ServiceFailure : Unavailable;
+            }
+        }
+
         private static string RpcFailure(Dictionary<string, object> error, int requestId)
         {
             string code = ErrorValue(error, "code");
@@ -226,33 +254,44 @@ namespace CodexAccountSwitcher
             if (requestId != 2 && requestId != 3) return Unavailable;
 
             // Inspect only error fields. Never return or log any part of the server's diagnostics.
-            bool needsSignIn = false;
             var data = Json.Map(error, "data");
-            foreach (var detail in new[] { error, data, Json.Map(data, "error") })
+            var details = new[] { error, data, Json.Map(data, "error") };
+            // Prefer explicit status fields over a numeric RPC code or incidental diagnostic text.
+            var statusKeys = new[] { "status", "statusCode", "status_code", "httpStatus", "http_status",
+                "httpStatusCode", "http_status_code", "code" };
+            foreach (string key in statusKeys)
+            {
+                foreach (var detail in details)
+                {
+                    string status = ErrorValue(detail, key).Trim();
+                    if (Regex.IsMatch(status, @"^[45][0-9]{2}$")) return HttpFailure(status);
+                }
+            }
+
+            // An explicit HTTP response outweighs hints such as "unauthorized" or "timed out".
+            bool http401 = false, needsSignIn = false, timedOut = false, network = false;
+            var keys = statusKeys.Concat(new[] { "message", "data", "error", "type", "reason", "method" });
+            foreach (var detail in details)
             {
                 if (detail == null) continue;
-                // A specific non-401 HTTP failure takes precedence over words in a diagnostic.
-                foreach (string key in new[] { "code", "status", "statusCode", "status_code",
-                    "httpStatus", "http_status", "httpStatusCode", "http_status_code" })
-                {
-                    string status = ErrorValue(detail, key);
-                    if (status.Length == 0) continue;
-                    if (status == "401") needsSignIn = true;
-                    else if (Regex.IsMatch(status, @"^[45][0-9]{2}$")) return Unavailable;
-                    else if (AuthenticationError.IsMatch(status)) needsSignIn = true;
-                }
-                foreach (string key in new[] { "message", "data", "error", "type", "reason", "method" })
+                foreach (string key in keys)
                 {
                     string text = Json.Str(detail, key);
                     if (text.Length == 0) continue;
                     foreach (Match match in HttpStatus.Matches(text))
                     {
-                        if (match.Groups[1].Value != "401") return Unavailable;
-                        needsSignIn = true;
+                        string status = match.Groups["status"].Value;
+                        if (status != "401") return HttpFailure(status);
+                        http401 = true;
                     }
+                    if (TimeoutError.IsMatch(text)) timedOut = true;
+                    if (NetworkError.IsMatch(text)) network = true;
                     if (AuthenticationError.IsMatch(text)) needsSignIn = true;
                 }
             }
+            if (http401) return SignInRequired;
+            if (timedOut) return TimedOut;
+            if (network) return NetworkFailure;
             return needsSignIn ? SignInRequired : Unavailable;
         }
 

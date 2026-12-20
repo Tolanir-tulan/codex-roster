@@ -65,6 +65,18 @@ namespace CodexAccountSwitcher
             return failure;
         }
 
+        private static void ErrorCases(Action<string, Action> test, string fake, string expected, params string[] scenarios)
+        {
+            foreach (string scenario in scenarios)
+            {
+                test("Usage returns the expected safe error for " + scenario, delegate
+                {
+                    Fixture(storage => Check(ExpectError(fake, storage, scenario).Message == expected,
+                        "Unexpected usage error classification for " + scenario + "."));
+                });
+            }
+        }
+
         public static void Register(Action<string, Action> test)
         {
             string fake = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FakeUsageCodex.exe");
@@ -105,35 +117,31 @@ namespace CodexAccountSwitcher
                 });
             });
 
-            test("Usage sign-in guidance identifies the original account and workspace", delegate
+            test("Usage fallback is neutral and sign-in guidance identifies the original account and workspace", delegate
             {
+                Check(UsageSession.Unavailable == "暫時無法查詢使用上限，請稍後重試。", "Unexpected fallback guidance.");
                 Check(UsageSession.SignInRequired == "請按「＋ 新增帳號」，重新登入同一帳號並選擇原工作區。無需先刪除帳號。",
                     "Unexpected sign-in guidance.");
             });
 
-            foreach (string scenario in new[] { "login-error-with-secret", "login-revoked", "rpc-401", "rpc-401-code",
-                "rpc-401-status", "rpc-unauthorized", "rpc-status", "rpc-expired", "rpc-invalid", "rpc-refresh",
-                "rpc-refresh-method", "refresh-request", "refresh-notification" })
-            {
-                test("Usage requests sign-in without exposing private details for " + scenario, delegate
-                { Fixture(storage => Check(ExpectError(fake, storage, scenario).Message == UsageSession.SignInRequired,
-                    "Expected the fixed sign-in guidance.")); });
-            }
-
-            foreach (string scenario in new[] { "login-network", "login-timeout", "login-busy", "login-unknown",
-                "rpc-error-with-secret", "rpc-forbidden", "rpc-throttled", "rpc-service", "rpc-lookalikes" })
-            {
-                test("Usage fails safely without requesting sign-in for " + scenario, delegate
-                { Fixture(storage => Check(ExpectError(fake, storage, scenario).Message == "無法查詢使用上限。請確認網路連線與 Codex 版本後重試。",
-                    "Expected the generic usage error.")); });
-            }
-
-            foreach (string scenario in new[] { "login-unsupported", "rpc-unsupported" })
-            {
-                test("Usage preserves the unsupported CLI error for " + scenario, delegate
-                { Fixture(storage => Check(ExpectError(fake, storage, scenario).Message == "目前的 Codex 登入工具不支援額度查詢。請更新 Codex 後重試。",
-                    "Expected the unsupported CLI error.")); });
-            }
+            ErrorCases(test, fake, UsageSession.SignInRequired,
+                "login-error-with-secret", "login-401", "login-revoked", "login-expired",
+                "rpc-401", "rpc-401-code", "rpc-401-status", "rpc-unauthorized", "rpc-status", "rpc-expired",
+                "rpc-invalid", "rpc-refresh", "rpc-refresh-method", "refresh-request", "refresh-notification");
+            ErrorCases(test, fake, "此帳號或工作區沒有查詢使用上限的權限。",
+                "login-forbidden", "rpc-forbidden", "rpc-forbidden-status");
+            ErrorCases(test, fake, "查詢過於頻繁，請稍後重試。", "login-throttled", "rpc-throttled");
+            ErrorCases(test, fake, "使用上限查詢服務暫時異常，請稍後重試。",
+                "login-busy", "login-bad-gateway", "rpc-service", "rpc-unavailable", "rpc-gateway-timeout", "rpc-5xx");
+            ErrorCases(test, fake, "無法連線至使用上限查詢服務，請確認網路連線後重試。",
+                "login-network", "login-dns", "rpc-network");
+            ErrorCases(test, fake, "查詢使用上限逾時，請稍後重試。",
+                "login-timeout", "login-deadline", "rpc-timeout", "rpc-connect-timeout");
+            ErrorCases(test, fake, UsageSession.Unavailable,
+                "login-unknown", "login-refresh", "login-lookalikes", "rpc-error-with-secret",
+                "rpc-unspecific-refresh", "rpc-lookalikes", "rpc-other-status");
+            ErrorCases(test, fake, "目前的 Codex 登入工具不支援額度查詢。請更新 Codex 後重試。",
+                "login-unsupported", "rpc-unsupported");
 
             test("Usage for a different account is rejected", delegate
             { Fixture(storage => Check(ExpectError(fake, storage, "wrong-account").Message == "額度資料的帳號不符，已取消顯示。請確認帳號與工作區後重試。",
@@ -153,8 +161,7 @@ namespace CodexAccountSwitcher
                 });
             });
 
-            test("An invalid usage account identifier cannot bypass the account check", delegate
-            { Fixture(storage => ExpectError(fake, storage, "invalid-account-id")); });
+            ErrorCases(test, fake, UsageSession.Unavailable, "invalid-account-id", "malformed", "eof");
 
             test("Unknown server requests are answered without blocking usage lookup", delegate
             {
@@ -169,12 +176,6 @@ namespace CodexAccountSwitcher
                     CheckClean(storage);
                 });
             });
-
-            test("Malformed usage protocol output fails safely and cleans up", delegate
-            { Fixture(storage => ExpectError(fake, storage, "malformed")); });
-
-            test("An exited usage server fails safely and cleans up", delegate
-            { Fixture(storage => ExpectError(fake, storage, "eof")); });
 
             test("Cancelling usage lookup terminates its process and removes temporary files", delegate
             {

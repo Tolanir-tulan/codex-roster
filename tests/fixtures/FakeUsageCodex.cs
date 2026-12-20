@@ -31,10 +31,18 @@ class FakeUsageCodex
         switch (scenario)
         {
             case "login-error-with-secret": message = "Unauthorized"; break;
+            case "login-401": message = "HTTP 401 Unauthorized"; break;
             case "login-revoked": data = new { message = "Your token has been revoked." }; break;
+            case "login-expired": data = new { code = "expired_credentials" }; break;
+            case "login-forbidden": message = "403 Forbidden"; break;
+            case "login-throttled": message = "429 Too Many Requests"; break;
             case "login-network": message = "Failed to refresh token: network connection reset"; break;
+            case "login-dns": message = "Failed to refresh token: DNS resolution failed"; break;
             case "login-timeout": message = "Token refresh timed out"; break;
+            case "login-deadline": data = new { code = "DEADLINE_EXCEEDED" }; break;
             case "login-busy": message = "HTTP 503 Service Unavailable"; break;
+            case "login-bad-gateway": message = "502 Bad Gateway"; break;
+            case "login-refresh": message = "Refresh required"; break;
             case "login-unknown": break;
             case "login-unsupported": code = -32602; message = "Invalid token parameters"; break;
             case "rpc-error-with-secret": code = -32001; break;
@@ -48,11 +56,22 @@ class FakeUsageCodex
             case "rpc-refresh": data = "Token refresh is required"; break;
             case "rpc-refresh-method": data = new { method = "account/chatgptAuthTokens/refresh" }; break;
             case "rpc-forbidden": message = "HTTP 403 Forbidden: unauthorized for this workspace"; break;
-            case "rpc-throttled": data = new { status = 429 }; message = "Too many requests"; break;
+            case "rpc-forbidden-status": data = new { error = new { status_code = "403" } }; message = "HTTP 401 Unauthorized"; break;
+            case "rpc-throttled": data = new { status = 429 }; message = "Token refresh timed out"; break;
             case "rpc-service": message = "Unexpected status 502: bad gateway"; break;
+            case "rpc-unavailable": message = "503 Service Unavailable"; break;
+            case "rpc-gateway-timeout": message = "504 Gateway Timeout"; break;
+            case "rpc-5xx": data = new { http_status = 599 }; message = "Invalid token"; break;
+            case "rpc-network": data = new { reason = "Connection refused" }; break;
+            case "rpc-timeout": data = new { error = new { code = "request_timeout" } }; break;
+            case "rpc-connect-timeout": message = "Network error: connection timed out"; break;
+            case "rpc-unspecific-refresh": data = new { reason = "refresh_required" }; break;
+            case "rpc-other-status": message = "HTTP 400: unauthorized"; break;
             case "rpc-unsupported": code = -32601; break;
+            case "login-lookalikes":
             case "rpc-lookalikes":
-                message = "Request ID 401, error-401, HTTP 4010, https://example.invalid/401/unauthorized?status=401";
+                message = "Request ID 401, error-401, HTTP 4010, https://example.invalid/401/unauthorized?status=401 " +
+                    "ID 403, request-429, trace 503, https://example.invalid/timeout?status=502";
                 data = new { requestId = 401, url = "https://example.invalid/status/401" };
                 break;
             default: return null;
