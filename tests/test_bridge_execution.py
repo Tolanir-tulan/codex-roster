@@ -108,6 +108,45 @@ print(json.dumps([os.getpid(), kernel.GetConsoleWindow(), list(pids[:count])]), 
             self.assertEqual(workspace._git(Path.cwd(), "rev-parse", "HEAD"), "abc")
         expected = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         self.assertEqual(git_process.call_args.kwargs["creationflags"], expected)
+        self.assertEqual(git_process.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
+
+    async def test_workspace_git_while_roster_holds_stdin_open(self):
+        # Use a real child stdin pipe. Replacing sys.stdin alone doesn't change
+        # the standard handle inherited by Git on Windows.
+        probe = """
+import os, sys
+from pathlib import Path
+from ai_bridge import task_manager, workspace
+
+root = Path(sys.argv[1]) / "repo"
+root.mkdir()
+workspace._git(root, "init")
+workspace._git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "base")
+
+closed = task_manager._watch_roster(os.getppid())
+ws = workspace.prepare(root, "workspace_write", "agent", "pipe", root.parent / "trees")
+(Path(ws["cwd"]) / "added.txt").write_text("change")
+files = workspace.review(ws)["added_files"]
+if closed.is_set():
+    sys.exit("Roster pipe closed before review completed")
+print(*files, flush=True)
+sys.exit(0 if closed.wait(5) else 1)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with subprocess.Popen(
+                [sys.executable, "-B", "-c", probe, tmp], cwd=Path(workspace.__file__).resolve().parent.parent,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=process_manager.BACKGROUND_CREATION_FLAGS
+            ) as worker:
+                try:
+                    files = await asyncio.wait_for(asyncio.to_thread(worker.stdout.readline), 20)
+                finally:
+                    worker.stdin.close()
+                    try:
+                        worker.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+            self.assertEqual(worker.returncode, 0)
+            self.assertEqual(files.strip(), b"added.txt")
 
     @unittest.skipUnless(os.name == "nt", "PowerShell executable discovery")
     def test_codex_discovery_is_hidden(self):

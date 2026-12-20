@@ -37,7 +37,7 @@ def _git(cwd, *args, check=True):
     result = subprocess.Popen(
         [executable, "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
          "-c", "core.quotepath=false", *args],
-        cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         creationflags=BACKGROUND_CREATION_FLAGS)
     data = result.stdout.read(_MAX_DIFF + 1)
     oversized = len(data) > _MAX_DIFF
