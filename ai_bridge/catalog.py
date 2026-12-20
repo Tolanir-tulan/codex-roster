@@ -30,7 +30,7 @@ async def _codex_image(agent):
         with tempfile.TemporaryDirectory(prefix="ai-bridge-features-") as cwd:
             validate_workspace(agent, Path(cwd))
             out, _, code, state = await run_process(
-                [agent.executable, "features", "list"], Path(cwd),
+                [agent.launch_executable, "features", "list"], Path(cwd),
                 command_env(agent, "read_only", agent_env(agent)), None, 8, _not_cancelled, lambda _: None)
             return (code == 0 and state == "completed"
                     and bool(re.search(r"(?m)^image_generation\s+stable\s+true\s*$", out)))

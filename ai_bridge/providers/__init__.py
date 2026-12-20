@@ -21,7 +21,7 @@ _VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)(?:[-+][\w.-]+)?\b")
 def _executable(agent):
     if not agent.executable:
         raise FileNotFoundError(f"No executable found for {agent.id}")
-    executable = Path(agent.executable)
+    executable = Path(agent.launch_executable)
     if agent.provider == "claude" and claude_desktop.bundled(executable) and not claude_desktop.trusted(executable):
         raise ValueError("Unverified Claude Desktop CLI")
     if executable.suffix.lower() in {".cmd", ".bat", ".ps1"}:
@@ -88,8 +88,9 @@ async def _probe(argv, env, cwd):
         process = await asyncio.create_subprocess_exec(*argv, cwd=cwd, env=env,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             creationflags=BACKGROUND_CREATION_FLAGS)
-    except OSError:
-        return -1, ""
+    except OSError as exc:
+        code = getattr(exc, "winerror", None) or exc.errno
+        return (f"launch failed (OS error {code})" if code else "launch failed"), ""
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=8)
     except (TimeoutError, asyncio.CancelledError) as exc:
@@ -101,7 +102,7 @@ async def _probe(argv, env, cwd):
         await process.communicate()
         if isinstance(exc, asyncio.CancelledError):
             raise
-        return -1, ""
+        return "timed out", ""
     if argv[1:] == claude.LOGIN_STATUS:
         return process.returncode, stdout.decode("utf-8-sig", errors="replace")
     return process.returncode, (stdout + b"\n" + stderr).decode("utf-8", errors="replace")
@@ -137,7 +138,18 @@ async def inspect_agent(agent) -> dict:
             *(_probe(command, env, cwd) for command in checks))
     version = _VERSION.search(version_text) if version_code == 0 else None
     if version is None:
-        return {**result, "reason": "The executable did not report a version"}
+        message = "The executable did not report a version"
+        if adapter is codex and os.name == "nt":
+            detail = version_code if isinstance(version_code, str) else f"exit {version_code}"
+            if version_code == 0:
+                detail = "unrecognized output" if version_text.strip() else "empty output"
+            source = "configured executable"
+            if executable[0] != agent.executable:
+                source = "local copy"
+            elif Path(executable[0]).match("WindowsApps/OpenAI.Codex_*/app/resources/codex.exe"):
+                source = "WindowsApps"
+            message += f" ({source}, --version, {detail})"
+        return {**result, "reason": message}
 
     result.update(available=True, version=version.group())
     if additional:

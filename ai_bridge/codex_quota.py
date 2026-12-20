@@ -131,7 +131,7 @@ async def app_server_query(agent, query, *, timeout):
         cwd = config_root() / "login"
         cwd.mkdir(parents=True, exist_ok=True)
         process = await asyncio.create_subprocess_exec(
-            agent.executable, "app-server", "--listen", "stdio://", cwd=str(cwd), env=env,
+            agent.launch_executable, "app-server", "--listen", "stdio://", cwd=str(cwd), env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=2 * 1024 * 1024,
             creationflags=BACKGROUND_CREATION_FLAGS)

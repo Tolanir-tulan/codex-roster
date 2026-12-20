@@ -31,6 +31,48 @@ class Agent:
     timeout: int = 600
     modes: tuple[str, ...] = ("read_only",)
     provider_options: dict = field(default_factory=dict)
+    auto_executable: bool = False
+
+    @property
+    def launch_executable(self) -> str | None:
+        # Keep executable stable for task identities from already-running MCP servers.
+        if self.auto_executable and self.provider == "codex" and os.name == "nt" and self.executable:
+            return _local_codex_copy(Path(self.executable)) or self.executable
+        return self.executable
+
+
+def _same_contents(package: Path, candidate: Path) -> bool:
+    with package.open("rb") as source, candidate.open("rb") as copy:
+        while chunk := source.read(1024 * 1024):
+            if copy.read(len(chunk)) != chunk:
+                return False
+        return not copy.read(1)
+
+
+def _local_codex_copy(package: Path) -> str | None:
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    windows_apps = (Path(os.environ.get("ProgramFiles", "")) / "WindowsApps", local / "Microsoft/WindowsApps")
+    if (not local.is_absolute() or not package.is_absolute()
+            or not package.match("OpenAI.Codex_*/app/resources/codex.exe")
+            or package.parents[3] not in windows_apps):
+        return None
+    # The per-user bin directory is writable. Check the bytes at each launch,
+    # even if the path, size and timestamp are unchanged since inspection.
+    root = local / "OpenAI/Codex/bin"
+    try:
+        size = package.stat().st_size
+        if not size or root.resolve(strict=True) != root:
+            return None
+        for candidate in root.glob("*/codex.exe"):
+            try:
+                if (candidate.resolve(strict=True) == candidate and candidate.is_file()
+                        and candidate.stat().st_size == size and _same_contents(package, candidate)):
+                    return str(candidate)
+            except (OSError, RuntimeError):
+                continue
+    except (OSError, RuntimeError):
+        pass
+    return None
 
 
 def _overlap(a: Path, b: Path) -> bool:
@@ -163,14 +205,16 @@ def find_executable(provider: str, explicit: str | None = None) -> str | None:
     if explicit:
         return _resolve_executable(provider, explicit)
     result = _find_default(provider, int(time.monotonic() // 30), os.environ.get("PATH"), str(Path.home()),
-                           os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA"))
+                           os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA"), os.environ.get("ProgramFiles"))
+    if provider == "codex" and os.name == "nt" and result and not Path(result).is_file():
+        return _resolve_executable(provider)
     if provider == "claude" and result and claude_desktop.bundled(Path(result)) and not claude_desktop.trusted(Path(result)):
         return claude_desktop.discover()
     return result
 
 
 @lru_cache(maxsize=32)
-def _find_default(provider, window, path, home, local, roaming):
+def _find_default(provider, window, path, home, local, roaming, program_files):
     try:
         return _resolve_executable(provider)
     except OSError:
@@ -231,7 +275,7 @@ def load_agents() -> dict[str, Agent]:
         result[ident] = Agent(ident, item.get("display_name", ident), provider,
                               find_executable(provider, item.get("executable")), profile,
                               item.get("model"), item.get("enabled", True), maximum, timeout,
-                              tuple(modes), options)
+                              tuple(modes), options, auto_executable=not item.get("executable"))
     return result
 
 
@@ -300,7 +344,7 @@ def authenticate(agent: Agent) -> int:
         raise FileNotFoundError(f"Executable not found for {agent.id}")
     env = agent_env(agent)
     if agent.provider == "codex":
-        command = [agent.executable, "login"]
+        command = [agent.launch_executable, "login"]
     elif agent.provider == "gemini":
         command = [agent.executable]
         if Path(agent.executable).suffix.lower() in {".js", ".mjs"}:
