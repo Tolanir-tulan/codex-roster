@@ -203,5 +203,9 @@ class StdioTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             replies = {r["id"]: r for r in map(json.loads, proc.stdout.splitlines())}
             self.assertEqual(replies[1]["result"]["protocolVersion"], "2025-06-18")
-            self.assertIn("submit_task", [t["name"] for t in replies[2]["result"]["tools"]])
+            descriptions = {t["name"]: t["description"] for t in replies[2]["result"]["tools"]}
+            self.assertIn("submit_task", descriptions)
+            for guidance in (replies[1]["result"]["instructions"], descriptions["route_task"]):
+                for term in ("codex-secondary", "saved preferences", "functional", "workspace_write", "read_only"):
+                    self.assertIn(term, guidance)
             self.assertEqual(json.loads(replies[3]["result"]["content"][0]["text"]), [])

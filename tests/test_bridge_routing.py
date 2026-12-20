@@ -10,6 +10,8 @@ from ai_bridge.server import call
 
 AGY = "antigravity:gpt"
 CODEX = "codex-secondary:gpt"
+NEON = "antigravity:orchestrator-neon"
+OPUS = "antigravity:opus"
 
 
 def rule(source=AGY, target=AGY, **kwargs):
@@ -23,7 +25,10 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temp.cleanup)
         self.project = Path(temp.name) / "project"
         self.project.mkdir()
-        self.enterContext(patch.dict(os.environ, AI_BRIDGE_HOME=str(self.project.parent / "state")))
+        self.enterContext(patch.dict(os.environ, AI_BRIDGE_HOME=str(self.project.parent / "state"),
+                                     CODEX_HOME=str(self.project.parent / "desktop")))
+        self.enterContext(patch.object(profile_manager, "find_executable", return_value=None))
+        self.ensure_worker = self.enterContext(patch.object(task_manager, "ensure_worker", AsyncMock()))
         profile_manager.init_config()
         self.manager = task_manager.Manager()
         self.select = self.enterContext(patch.object(task_manager.codex_models, "resolve_selection",
@@ -35,6 +40,100 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
                      "modes": {routing.PRIMARY: ["read_only"], AGY: ["read_only"], CODEX: ["read_only", "workspace_write"]}}
         self.enterContext(patch.object(routing, "snapshot", AsyncMock(return_value=self.data)))
         self.settings = {"Image": "antigravity:image", "Rules": [rule(), rule(CODEX, CODEX)]}
+
+    def specialist_rules(self):
+        for key, model in [(NEON, "gemini-pro-orchestrator-neon"), (OPUS, "claude-opus-5-5-medium")]:
+            self.data["Sources"].append({"Id": key, "Name": key, "Available": True})
+            self.data["quotas"][key] = {"weekly": 80}
+            self.data["models"][key] = model
+            self.data["modes"][key] = ["read_only"]
+        return [rule(NEON, NEON, TaskFit="large_frontend"), rule(OPUS, OPUS, TaskFit="opus_preferred")]
+
+    async def route(self, **args):
+        return await call(self.manager, "route_task", {"kind": "gpt", **args})
+
+    async def test_saved_order_before_and_after_moving_secondary_first(self):
+        specialists = self.specialist_rules()
+        secondary = rule(CODEX, CODEX)
+        path = self.manager.root / "routing.json"
+        self.assertEqual((await self.route())["agent_id"], "codex-secondary")
+        self.assertFalse(path.exists())
+        for first, rules in [(False, [*specialists, secondary]), (True, [secondary, *specialists])]:
+            settings = {**self.settings, "Rules": rules, "PrimaryProfile": "", "SecondaryProfile": ""}
+            self.assertEqual((await routing.page(json.dumps(settings)))["Error"], "")
+            saved = path.read_bytes()
+            for fit, specialist in [("general", CODEX), ("large_frontend", NEON), ("opus_preferred", OPUS)]:
+                for mode in ("read_only", "workspace_write"):
+                    with self.subTest(first=first, fit=fit, mode=mode):
+                        result = await self.route(task_fit=fit, execution_mode=mode)
+                        expected = CODEX if first or mode == "workspace_write" else specialist
+                        self.assertEqual(result["target"], expected)
+                        self.assertEqual(result["agent_id"], expected.split(":")[0])
+            self.assertEqual((await self.route(target=CODEX, task_fit="large_frontend"))["target"], CODEX)
+            self.assertEqual((await self.route(target=OPUS))["target"], OPUS)
+            self.assertEqual((await self.route(target=routing.PRIMARY))["action"], "primary")
+            with self.assertRaisesRegex(ValueError, "Unsupported execution mode"):
+                await self.route(target=NEON, execution_mode="workspace_write")
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertEqual(routing.read_settings(), settings)
+        self.ensure_worker.assert_not_awaited()
+
+    async def test_secondary_first_unavailable_exhausted_and_paused(self):
+        secondary = rule(CODEX, CODEX, Enabled=False)
+        self.settings["Rules"] = [secondary, *self.specialist_rules()]
+        routing.save(self.settings)
+        self.assertEqual((await self.route(task_fit="large_frontend"))["target"], NEON)
+        self.assertEqual(routing.read_settings(), self.settings)
+        secondary["Enabled"] = True
+        routing.save(self.settings)
+        source = next(item for item in self.data["Sources"] if item["Id"] == CODEX)
+        for available, remaining in [(False, 49), (True, 0), (True, None)]:
+            with self.subTest(available=available, remaining=remaining):
+                source["Available"] = available
+                self.data["quotas"][CODEX]["weekly"] = remaining
+                self.assertEqual((await self.route())["action"], "primary")
+                self.assertEqual((await self.route(task_fit="large_frontend"))["target"], NEON)
+                self.assertEqual((await self.route(task_fit="opus_preferred"))["target"], OPUS)
+                write = await self.route(task_fit="large_frontend", execution_mode="workspace_write")
+                self.assertEqual(write["action"], "primary")
+                if not available:
+                    with self.assertRaisesRegex(ValueError, "unavailable"):
+                        await self.route(target=CODEX)
+
+        self.data["quotas"][CODEX]["weekly"] = 49
+        with patch.object(routing.roles, "signed_in", return_value={"codex-secondary": "test"}), \
+                patch.object(routing.budget, "state", return_value={"Account": "test", "Paused": True}):
+            for fit in ("general", "large_frontend", "opus_preferred"):
+                self.assertEqual((await self.route(task_fit=fit))["action"], "primary")
+            with self.assertRaises(ValueError):
+                await self.route(target=CODEX)
+        self.assertEqual(routing.read_settings(), self.settings)
+        self.ensure_worker.assert_not_awaited()
+
+    async def test_busy_secondary_queues_once_and_never_retries_on_startup_failure(self):
+        self.settings["Rules"] = [rule(CODEX, CODEX), *self.specialist_rules()]
+        routing.save(self.settings)
+        info = {"available": True, "modes": self.data["modes"][CODEX], "authentication": "authenticated"}
+        self.enterContext(patch.object(task_manager.providers, "inspect_agent", AsyncMock(return_value=info)))
+        store = self.manager.store
+        cwd = str(self.project)
+        active = await self.route(prompt="Debug", working_directory=cwd)
+        self.assertTrue(store.claim(active["task_id"]))
+        queued = await self.route(task_fit="large_frontend", execution_mode="workspace_write",
+                                  prompt="Implement and run functional tests", working_directory=cwd)
+        row = store.row(queued["task_id"])
+        self.assertEqual((row["agent"], row["status"]), ("codex-secondary", "queued"))
+        self.assertEqual(json.loads(row["request"])["execution_mode"], "workspace_write")
+        self.assertEqual([r["id"] for r in store.pending()], [queued["task_id"]])
+        review = await self.route(task_fit="opus_preferred", prompt="Review", working_directory=cwd)
+        self.assertEqual(review["agent_id"], "codex-secondary")
+        self.assertEqual(store.row(review["task_id"])["status"], "queued")
+        self.ensure_worker.side_effect = RuntimeError("Cannot start worker")
+        with self.assertRaisesRegex(RuntimeError, "Cannot start worker"):
+            await self.route(task_fit="opus_preferred", prompt="Check results", working_directory=cwd)
+        self.assertCountEqual([(r["agent_id"], r["status"]) for r in store.listing()],
+                              [("codex-secondary", state) for state in ("running", "queued", "queued", "cancelled")])
+        self.assertEqual(routing.read_settings(), self.settings)
 
     async def test_order_window_boundary_unknown_zero_and_mode(self):
         def pick():
@@ -100,7 +199,6 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         routing.save(self.settings)
         info = {"available": True, "modes": ["read_only"], "authentication": "unknown", "resume": True}
         self.enterContext(patch.object(task_manager.providers, "inspect_agent", AsyncMock(return_value=info)))
-        self.enterContext(patch.object(task_manager, "ensure_worker", AsyncMock()))
         self.enterContext(patch.object(task_manager.providers, "validate_workspace"))
         self.enterContext(patch.object(task_manager, "agent_env", return_value={}))
         session = "12345678-1234-1234-1234-123456789012"
@@ -164,8 +262,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview["requested_reasoning_effort"], "ultra")
         self.assertNotIn("actual_model", preview)
         info = {"available": True, "modes": ["read_only"], "authentication": "authenticated"}
-        with patch.object(task_manager.providers, "inspect_agent", AsyncMock(return_value=info)), \
-                patch.object(task_manager, "ensure_worker", AsyncMock()):
+        with patch.object(task_manager.providers, "inspect_agent", AsyncMock(return_value=info)):
             queue = await call(self.manager, "route_task", dict(request, prompt="test", working_directory=str(self.project)))
         self.assertEqual(queue["requested_model"], request["model"])
         self.assertEqual(self.select.await_args.args[1:], ("gpt-6.3-astra", "ultra"))
@@ -179,7 +276,6 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         routing.save(self.settings)
         info = {"available": True, "modes": ["read_only"], "authentication": "unknown", "resume": True}
         self.enterContext(patch.object(task_manager.providers, "inspect_agent", AsyncMock(return_value=info)))
-        self.enterContext(patch.object(task_manager, "ensure_worker", AsyncMock()))
         self.enterContext(patch.object(task_manager.providers, "validate_workspace"))
         self.enterContext(patch.object(task_manager, "agent_env", return_value={}))
         session = "12345678-1234-1234-1234-123456789012"
