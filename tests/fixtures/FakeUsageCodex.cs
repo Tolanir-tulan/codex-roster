@@ -23,6 +23,43 @@ class FakeUsageCodex
     private static void Reply(Dictionary<string, object> request, object result)
     { Console.WriteLine(Json.Encode(new { id = request["id"], result = result })); }
 
+    private static object RpcError(string scenario, string storage)
+    {
+        int code = -32000;
+        string message = "Request failed";
+        object data = "fake-refresh-do-not-send";
+        switch (scenario)
+        {
+            case "login-error-with-secret": message = "Unauthorized"; break;
+            case "login-revoked": data = new { message = "Your token has been revoked." }; break;
+            case "login-network": message = "Failed to refresh token: network connection reset"; break;
+            case "login-timeout": message = "Token refresh timed out"; break;
+            case "login-busy": message = "HTTP 503 Service Unavailable"; break;
+            case "login-unknown": break;
+            case "login-unsupported": code = -32602; message = "Invalid token parameters"; break;
+            case "rpc-error-with-secret": code = -32001; break;
+            case "rpc-401": message = "Failed to read usage: HTTP 401"; break;
+            case "rpc-401-code": code = 401; break;
+            case "rpc-401-status": message = "Unexpected status 401"; break;
+            case "rpc-unauthorized": message = "Usage service: UNAUTHORIZED"; break;
+            case "rpc-status": data = new { httpStatusCode = 401 }; break;
+            case "rpc-expired": message = "Your access token has expired."; break;
+            case "rpc-invalid": data = new { error = new { code = "invalid_token" } }; break;
+            case "rpc-refresh": data = "Token refresh is required"; break;
+            case "rpc-refresh-method": data = new { method = "account/chatgptAuthTokens/refresh" }; break;
+            case "rpc-forbidden": message = "HTTP 403 Forbidden: unauthorized for this workspace"; break;
+            case "rpc-throttled": data = new { status = 429 }; message = "Too many requests"; break;
+            case "rpc-service": message = "Unexpected status 502: bad gateway"; break;
+            case "rpc-unsupported": code = -32601; break;
+            case "rpc-lookalikes":
+                message = "Request ID 401, error-401, HTTP 4010, https://example.invalid/401/unauthorized?status=401";
+                data = new { requestId = 401, url = "https://example.invalid/status/401" };
+                break;
+            default: return null;
+        }
+        return new { code = code, message = message + " rawserversecret fake-access " + storage, data = data };
+    }
+
     private static void CheckIsolation()
     {
         string home = Environment.GetEnvironmentVariable("CODEX_HOME");
@@ -67,26 +104,30 @@ class FakeUsageCodex
             string scenario = Json.Str(loginParams, "chatgptAccountId");
             Require(!String.IsNullOrEmpty(scenario));
             string storage = Directory.GetParent(Environment.GetEnvironmentVariable("CODEX_HOME")).FullName;
-            if (scenario == "login-error-with-secret")
+            var request = login;
+            if (!scenario.StartsWith("login-", StringComparison.Ordinal))
             {
-                File.WriteAllText(Path.Combine(storage, "fake-usage.pid"), Process.GetCurrentProcess().Id.ToString());
-                Console.WriteLine(Json.Encode(new { id = login["id"], error = new { code = -32000, message = "rawserversecret fake-access" } }));
-                Thread.Sleep(30000);
-                return;
+                Reply(login, new { type = "chatgptAuthTokens" });
+                request = Read("account/rateLimits/read");
             }
-            Reply(login, new { type = "chatgptAuthTokens" });
-            var request = Read("account/rateLimits/read");
             CheckIsolation();
             File.WriteAllText(Path.Combine(storage, "fake-usage.pid"), Process.GetCurrentProcess().Id.ToString());
             if (scenario == "wait") { Thread.Sleep(30000); return; }
             if (scenario == "eof") return;
-            if (scenario == "malformed")
+            object error = RpcError(scenario, storage);
+            if (error != null)
+            {
+                Console.WriteLine(Json.Encode(new { id = request["id"], error = error }));
+                if (!scenario.EndsWith("-with-secret", StringComparison.Ordinal)) return;
+            }
+            else if (scenario == "no-data") Reply(request, new { });
+            else if (scenario == "malformed")
             {
                 Console.WriteLine("{ malformed rawserversecret");
                 Console.Error.WriteLine("rawserversecret fake-access");
             }
-            else if (scenario == "rpc-error-with-secret")
-                Console.WriteLine(Json.Encode(new { id = request["id"], error = new { code = -32001, message = "rawserversecret fake-access", data = "fake-refresh-do-not-send" } }));
+            else if (scenario == "refresh-notification")
+                Console.WriteLine(Json.Encode(new { method = "account/chatgptAuthTokens/refresh" }));
             else if (scenario == "refresh-request")
             {
                 Console.WriteLine(Json.Encode(new { id = 41, method = "account/chatgptAuthTokens/refresh", @params = new { reason = "unauthorized", previousAccountId = scenario } }));

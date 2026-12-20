@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,7 +16,8 @@ namespace CodexAccountSwitcher
     {
         private const string Unavailable = "無法查詢使用上限。請確認網路連線與 Codex 版本後重試。";
         private const string Unsupported = "目前的 Codex 登入工具不支援額度查詢。請更新 Codex 後重試。";
-        private const string SignInRequired = "這個帳號的登入已失效或無法驗證。請重新登入這個帳號後再查詢。";
+        internal const string SignInRequired = "請按「＋ 新增帳號」，重新登入同一帳號並選擇原工作區。無需先刪除帳號。";
+        private const string RefreshMethod = "account/chatgptAuthTokens/refresh";
         private readonly object gate = new object();
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private Process process;
@@ -122,8 +124,12 @@ namespace CodexAccountSwitcher
                         string method = Json.Str(message, "method");
                         if (method.Length > 0)
                         {
-                            if (!hasId) continue; // Notifications do not complete a request.
-                            bool needsSignIn = method == "account/chatgptAuthTokens/refresh";
+                            bool needsSignIn = method == RefreshMethod;
+                            if (!hasId)
+                            {
+                                if (needsSignIn) throw new UserError(SignInRequired);
+                                continue;
+                            }
                             var reply = new
                             {
                                 id = id,
@@ -141,13 +147,7 @@ namespace CodexAccountSwitcher
                         if (!hasId || Convert.ToString(id, CultureInfo.InvariantCulture) != expectedId.ToString(CultureInfo.InvariantCulture))
                             continue;
                         if (message.ContainsKey("error"))
-                        {
-                            var error = Json.Map(message, "error");
-                            object code;
-                            string errorCode = error != null && error.TryGetValue("code", out code) ? Convert.ToString(code, CultureInfo.InvariantCulture) : "";
-                            if (errorCode == "-32601" || errorCode == "-32602") throw new UserError(Unsupported);
-                            throw new UserError(expectedId == 2 ? SignInRequired : Unavailable);
-                        }
+                            throw new UserError(RpcFailure(Json.Map(message, "error"), expectedId));
                         var result = Json.Map(message, "result");
                         if (result == null) throw new UserError(Unavailable);
                         if (expectedId == 1)
@@ -175,7 +175,7 @@ namespace CodexAccountSwitcher
                                 throw new UserError(Unavailable);
                             string accountId = Json.Str(result, "accountId");
                             if (accountId.Length > 0 && !String.Equals(accountId, account.Workspace, StringComparison.Ordinal))
-                                throw new UserError("額度資料的帳號不符，已取消顯示。請重新登入這個帳號後再查詢。");
+                                throw new UserError("額度資料的帳號不符，已取消顯示。請確認帳號與工作區後重試。");
                             return AccountUsage.Parse(result);
                         }
                     }
@@ -196,6 +196,64 @@ namespace CodexAccountSwitcher
                 if (timeout != null) timeout.Dispose();
                 if (ownsSession) Dispose();
             }
+        }
+
+        // Require HTTP context for numbers and word delimiters that exclude IDs and URL components.
+        private const string SignalStart = @"(?:^|[\s([{""'])";
+        private const string SignalEnd = @"(?=$|[\s)\]}""',.:;。，])";
+        private const string TokenName = @"(?:(?:access|refresh|auth)[ _-])?token";
+        private const RegexOptions ErrorOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        private static readonly Regex HttpStatus = new Regex(SignalStart +
+            @"(?:http(?:/\d(?:\.\d)?)?(?:\s+error)?(?:\s+status)?|status)(?:[ _-]?code)?[\s:=]+([45][0-9]{2})" + SignalEnd, ErrorOptions);
+        private static readonly Regex AuthenticationError = new Regex(SignalStart + @"(?:" +
+            @"unauthorized|unauthenticated|invalid_grant|refresh_token_reused|" +
+            @"(?:invalid|expired|revoked)[ _-]" + TokenName + "|" +
+            TokenName + @"[ _-](?:(?:is|has(?: been)?|was) )?(?:invalid(?:ated)?|expired|revoked|已失效|已過期)|" +
+            "(?:" + TokenName + @"[ _-])?refresh[ _-](?:is )?required|refresh token required|" +
+            @"token (?:needs to be refreshed|requires refresh)|requires token refresh|please refresh (?:your )?" + TokenName + "|" +
+            @"(?:re)?authentication[ _-]required|(?:sign[ -]?in|log[ -]?in) again|" + RefreshMethod + ")" + SignalEnd, ErrorOptions);
+
+        private static string ErrorValue(Dictionary<string, object> detail, string name)
+        {
+            object value;
+            return detail != null && detail.TryGetValue(name, out value) ? Convert.ToString(value, CultureInfo.InvariantCulture) : "";
+        }
+
+        private static string RpcFailure(Dictionary<string, object> error, int requestId)
+        {
+            string code = ErrorValue(error, "code");
+            if (code == "-32601" || code == "-32602") return Unsupported;
+            if (requestId != 2 && requestId != 3) return Unavailable;
+
+            // Inspect only error fields. Never return or log any part of the server's diagnostics.
+            bool needsSignIn = false;
+            var data = Json.Map(error, "data");
+            foreach (var detail in new[] { error, data, Json.Map(data, "error") })
+            {
+                if (detail == null) continue;
+                // A specific non-401 HTTP failure takes precedence over words in a diagnostic.
+                foreach (string key in new[] { "code", "status", "statusCode", "status_code",
+                    "httpStatus", "http_status", "httpStatusCode", "http_status_code" })
+                {
+                    string status = ErrorValue(detail, key);
+                    if (status.Length == 0) continue;
+                    if (status == "401") needsSignIn = true;
+                    else if (Regex.IsMatch(status, @"^[45][0-9]{2}$")) return Unavailable;
+                    else if (AuthenticationError.IsMatch(status)) needsSignIn = true;
+                }
+                foreach (string key in new[] { "message", "data", "error", "type", "reason", "method" })
+                {
+                    string text = Json.Str(detail, key);
+                    if (text.Length == 0) continue;
+                    foreach (Match match in HttpStatus.Matches(text))
+                    {
+                        if (match.Groups[1].Value != "401") return Unavailable;
+                        needsSignIn = true;
+                    }
+                    if (AuthenticationError.IsMatch(text)) needsSignIn = true;
+                }
+            }
+            return needsSignIn ? SignInRequired : Unavailable;
         }
 
         private static async Task SendAsync(Process child, object message, CancellationToken cancellation)

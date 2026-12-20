@@ -54,6 +54,7 @@ namespace CodexAccountSwitcher
                 try { session.ReadAsync(fake, storage, TestAccount(scenario), timeout.Token).GetAwaiter().GetResult(); }
                 catch (UserError ex) { failure = ex; }
             }
+            Check(File.Exists(Path.Combine(storage, "fake-usage.pid")), "The fake CLI did not reach the error scenario.");
             Check(failure != null, "Expected a public usage error.");
             Check(failure.Message.IndexOf("rawserversecret", StringComparison.OrdinalIgnoreCase) < 0 &&
                 failure.Message.IndexOf("fake-access", StringComparison.OrdinalIgnoreCase) < 0 &&
@@ -104,29 +105,53 @@ namespace CodexAccountSwitcher
                 });
             });
 
-            test("Usage RPC errors do not expose server messages or tokens", delegate
-            { Fixture(storage => ExpectError(fake, storage, "rpc-error-with-secret")); });
-
-            test("Rejected usage login requests a new login without exposing server messages", delegate
+            test("Usage sign-in guidance identifies the original account and workspace", delegate
             {
-                Fixture(storage =>
-                {
-                    UserError error = ExpectError(fake, storage, "login-error-with-secret");
-                    Check(error.Message.Contains("重新登入"), "Rejected login did not request a new login.");
-                });
+                Check(UsageSession.SignInRequired == "請按「＋ 新增帳號」，重新登入同一帳號並選擇原工作區。無需先刪除帳號。",
+                    "Unexpected sign-in guidance.");
             });
 
-            test("Usage refresh requests require a new login without sending a refresh token", delegate
+            foreach (string scenario in new[] { "login-error-with-secret", "login-revoked", "rpc-401", "rpc-401-code",
+                "rpc-401-status", "rpc-unauthorized", "rpc-status", "rpc-expired", "rpc-invalid", "rpc-refresh",
+                "rpc-refresh-method", "refresh-request", "refresh-notification" })
             {
-                Fixture(storage =>
-                {
-                    UserError error = ExpectError(fake, storage, "refresh-request");
-                    Check(error.Message.Contains("重新登入"), "Expired credentials did not request a new login.");
-                });
-            });
+                test("Usage requests sign-in without exposing private details for " + scenario, delegate
+                { Fixture(storage => Check(ExpectError(fake, storage, scenario).Message == UsageSession.SignInRequired,
+                    "Expected the fixed sign-in guidance.")); });
+            }
+
+            foreach (string scenario in new[] { "login-network", "login-timeout", "login-busy", "login-unknown",
+                "rpc-error-with-secret", "rpc-forbidden", "rpc-throttled", "rpc-service", "rpc-lookalikes" })
+            {
+                test("Usage fails safely without requesting sign-in for " + scenario, delegate
+                { Fixture(storage => Check(ExpectError(fake, storage, scenario).Message == "無法查詢使用上限。請確認網路連線與 Codex 版本後重試。",
+                    "Expected the generic usage error.")); });
+            }
+
+            foreach (string scenario in new[] { "login-unsupported", "rpc-unsupported" })
+            {
+                test("Usage preserves the unsupported CLI error for " + scenario, delegate
+                { Fixture(storage => Check(ExpectError(fake, storage, scenario).Message == "目前的 Codex 登入工具不支援額度查詢。請更新 Codex 後重試。",
+                    "Expected the unsupported CLI error.")); });
+            }
 
             test("Usage for a different account is rejected", delegate
-            { Fixture(storage => ExpectError(fake, storage, "wrong-account")); });
+            { Fixture(storage => Check(ExpectError(fake, storage, "wrong-account").Message == "額度資料的帳號不符，已取消顯示。請確認帳號與工作區後重試。",
+                "An account mismatch should remain distinct from an authentication failure.")); });
+
+            test("Missing usage data leaves availability unknown", delegate
+            {
+                Fixture(storage =>
+                {
+                    using (var session = new UsageSession())
+                    using (var timeout = new CancellationTokenSource(10000))
+                    {
+                        var usage = session.ReadAsync(fake, storage, TestAccount("no-data"), timeout.Token).GetAwaiter().GetResult();
+                        Check(usage.FiveHour == null && usage.Weekly == null, "Missing limits should remain unknown.");
+                    }
+                    CheckClean(storage);
+                });
+            });
 
             test("An invalid usage account identifier cannot bypass the account check", delegate
             { Fixture(storage => ExpectError(fake, storage, "invalid-account-id")); });
