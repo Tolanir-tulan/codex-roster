@@ -43,10 +43,18 @@ class Agent:
 
 def _same_contents(package: Path, candidate: Path) -> bool:
     with package.open("rb") as source, candidate.open("rb") as copy:
+        try:
+            import mmap
+
+            with (mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as source_map,
+                  mmap.mmap(copy.fileno(), 0, access=mmap.ACCESS_READ) as copy_map):
+                return len(source_map) == len(copy_map) > 0 and source_map.find(copy_map) == 0
+        except (ImportError, OSError, ValueError, OverflowError, MemoryError):
+            pass
         while chunk := source.read(1024 * 1024):
             if copy.read(len(chunk)) != chunk:
                 return False
-        return not copy.read(1)
+        return source.tell() > 0 and not copy.read(1)
 
 
 def _local_codex_copy(package: Path) -> str | None:
@@ -173,7 +181,7 @@ def _resolve_executable(provider: str, explicit: str | None = None) -> str | Non
                     process = subprocess.run(
                         [ps, "-NoProfile", "-NonInteractive", "-Command",
                          "Get-Process Codex -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path -Unique"],
-                        capture_output=True, text=True, timeout=5, check=False,
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
                         creationflags=BACKGROUND_CREATION_FLAGS)
                     candidates.extend(Path(p.strip()) for p in process.stdout.splitlines()
                                       if Path(p.strip()).parent.name.lower() == "resources")

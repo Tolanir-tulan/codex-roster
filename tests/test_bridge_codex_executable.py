@@ -61,6 +61,22 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Agent configuration changed", store.finish.call_args.args[2]["error"]["message"])
             run.assert_awaited_once()
 
+    def test_same_contents_falls_back_when_mapping_fails(self):
+        with patch("mmap.mmap", side_effect=OSError) as mapping:
+            self.assertTrue(profiles._same_contents(self.package, self.copy))
+            mapping.assert_called_once()
+            self.copy.write_bytes(b"build 1")
+            self.assertFalse(profiles._same_contents(self.package, self.copy))
+
+    def test_same_contents_rejects_mismatch_prefix_and_empty_files(self):
+        for data in (b"build 1", b"build", b"build 20"):
+            with self.subTest(data=data):
+                self.copy.write_bytes(data)
+                self.assertFalse(profiles._same_contents(self.package, self.copy))
+        self.package.write_bytes(b"")
+        self.copy.write_bytes(b"")
+        self.assertFalse(profiles._same_contents(self.package, self.copy))
+
     def test_revalidate_even_with_same_size_and_timestamp_and_fall_back(self):
         self.assertEqual(self.agent.launch_executable, str(self.copy))
         with patch.object(profiles, "_same_contents", side_effect=PermissionError):

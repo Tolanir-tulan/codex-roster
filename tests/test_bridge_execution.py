@@ -154,6 +154,7 @@ sys.exit(0 if closed.wait(5) else 1)
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")) as run:
             profile_manager._resolve_executable("codex")
         self.assertIn("-NonInteractive", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(run.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
 
 
