@@ -3,6 +3,7 @@ using System.Linq;
 using System.Windows.Media;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -33,11 +34,15 @@ namespace CodexAccountSwitcher
         }
         private static IEnumerable<Button> Buttons(DependencyObject node)
         {
+            return Descendants<Button>(node);
+        }
+        private static IEnumerable<T> Descendants<T>(DependencyObject node) where T : DependencyObject
+        {
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
             {
                 var child = VisualTreeHelper.GetChild(node, i);
-                if (child is Button) yield return (Button)child;
-                foreach (var button in Buttons(child)) yield return button;
+                if (child is T) yield return (T)child;
+                foreach (var item in Descendants<T>(child)) yield return item;
             }
         }
 
@@ -806,6 +811,126 @@ namespace CodexAccountSwitcher
                     Check(ReferenceEquals(latest, cards.ItemsSource) && completed == status.Text);
                 }
                 finally { view.Window.Close(); }
+            });
+            test("Saved quota refresh isolates sign-in instructions by credential and recovers after a new login", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    var list = (ListBox)view.Window.FindName("AccountList");
+                    var first = (AccountRow)list.Items[0];
+                    var second = (AccountRow)list.Items[1];
+                    var selected = list.SelectedItem;
+                    first.Usage.FetchedAt = second.Usage.FetchedAt = DateTimeOffset.UtcNow.AddSeconds(-45);
+                    view.RefreshDueRows((account, token) =>
+                    {
+                        if (account == first.Account) throw new UserError(UsageSession.SignInRequired);
+                        throw new InvalidOperationException("private-token-sentinel");
+                    }).GetAwaiter().GetResult();
+                    Check(first.AvailabilityText == "需要重新登入" && first.Availability == UsageAvailability.Unknown);
+                    Check(first.UsageNote.Contains("＋ 新增帳號") && first.UsageNote.Contains("同一帳號") &&
+                        first.UsageNote.Contains("工作區") && !first.UsageNote.Contains(first.AvailabilityText));
+                    Check(first.Usage == null && first.Lines.All(line => line.Stale) && !first.DueForRefresh(DateTimeOffset.UtcNow));
+                    Check(second.AvailabilityText == "狀態未知 · 請更新額度" && !second.UsageNote.Contains("private-token-sentinel"));
+                    Check(!second.UsageNote.Contains("新增帳號") && ReferenceEquals(list.SelectedItem, selected));
+
+                    // Make only this row due again without waiting for the retry interval.
+                    var retry = typeof(AccountRow).GetField("retryAfter", PrivateInstance);
+                    retry.SetValue(first, DateTimeOffset.MinValue);
+                    var steps = first.UsageNote;
+                    view.RefreshDueRows((account, token) => Task.FromResult<AccountUsage>(null)).GetAwaiter().GetResult();
+                    Check(first.UsageNote == steps && !first.DueForRefresh(DateTimeOffset.UtcNow));
+                    retry.SetValue(first, DateTimeOffset.MinValue);
+                    const string limited = "查詢次數過多，請稍後重試。";
+                    view.RefreshDueRows((account, token) => { throw new UserError(limited); }).GetAwaiter().GetResult();
+                    Check(first.UsageNote.Contains(limited) && first.AvailabilityText == "狀態未知 · 請更新額度");
+
+                    first.UsageFailed(new UserError(UsageSession.SignInRequired), CancellationToken.None);
+                    var same = Account.Parse(first.Account.Auth);
+                    view.RebuildRows(new[] { second.Account, same }, second.Account.Id);
+                    Check(ReferenceEquals(list.Items[1], first) && first.AvailabilityText == "需要重新登入");
+                    var replacement = Account.Parse(SelfTests.Auth("personal", same.Workspace, same.Email, same.Plan, "new-login"));
+                    Check(replacement.Id == same.Id && replacement.Auth != same.Auth);
+                    var delayed = new TaskCompletionSource<AccountUsage>();
+                    var pending = view.QuerySavedUsage(same, CancellationToken.None, (account, token) => delayed.Task);
+                    view.RebuildRows(new[] { second.Account, replacement }, second.Account.Id);
+                    delayed.SetException(new UserError(UsageSession.SignInRequired));
+                    view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(pending.IsFaulted && pending.Exception.InnerException is UserError);
+                    var fresh = (AccountRow)list.Items[1];
+                    Check(fresh.AvailabilityText == "狀態未知 · 請更新額度" && fresh.UsageNote == "尚未查詢額度");
+                    Check(fresh.DueForRefresh(DateTimeOffset.UtcNow) && ReferenceEquals(list.SelectedItem, second));
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Saved quota foreground queries update the bound card and propagate failures to the monitor", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    var content = (FrameworkElement)view.Window.Content;
+                    var bounds = new Size(view.Window.Width, view.Window.Height);
+                    content.Measure(bounds);
+                    content.Arrange(new Rect(new Point(), bounds));
+                    content.UpdateLayout();
+                    var list = (ListBox)view.Window.FindName("AccountList");
+                    var row = (AccountRow)list.Items[0];
+                    var card = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+                    var labels = Descendants<TextBlock>(card).Where(t => t.DataContext == row).ToList();
+                    var title = labels.Single(t => t.Text == row.AvailabilityText);
+                    var note = labels.Single(t => t.Text == row.UsageNote);
+                    var error = new UserError(UsageSession.SignInRequired);
+                    var failed = view.QuerySavedUsage(row.Account, CancellationToken.None, (account, token) => { throw error; });
+                    Check(failed.IsFaulted && ReferenceEquals(failed.Exception.InnerException, error));
+                    Check(title.Text == "需要重新登入" && note.Text.Contains("＋ 新增帳號") && !note.Text.Contains(title.Text));
+                    var sample = new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 80 }, FetchedAt = DateTimeOffset.UtcNow };
+                    view.QuerySavedUsage(row.Account, CancellationToken.None, (account, token) => Task.FromResult(sample)).GetAwaiter().GetResult();
+                    Check(title.Text == "額度可用" && !note.Text.Contains("新增帳號") && row.Usage == sample);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Saved quota retries preserve sign-in steps until a specific error or successful sample replaces them", delegate
+            {
+                var row = new AccountRow { Account = Account.Parse(SelfTests.Auth("a", "w", "a@example.com", "plus", "fake")) };
+                var token = CancellationToken.None;
+                row.UsageFailed(new UserError(UsageSession.SignInRequired), token);
+                var steps = row.UsageNote;
+                foreach (var failure in new Exception[] { null, new UserError(null), new UserError("  "), new Exception("private"),
+                    new OperationCanceledException("private") })
+                {
+                    row.UsageFailed(failure, token);
+                    Check(row.AvailabilityText == "需要重新登入" && row.UsageNote == steps);
+                }
+                row.BeginUsage();
+                Check(row.AvailabilityText == "查詢中");
+                row.UsageFailed(new InvalidOperationException("private"), token);
+                Check(row.AvailabilityText == "需要重新登入" && row.UsageNote == steps);
+                foreach (string reason in new[] { "查詢次數過多，請稍後重試。", "查詢使用上限逾時，請稍後重試。",
+                    "請確認網路連線後重試。", "目前的 Codex 登入工具不支援額度查詢。", UsageSession.SignInRequired + "（不同錯誤）" })
+                {
+                    row.UsageFailed(new UserError(reason), token);
+                    Check(row.AvailabilityText == "狀態未知 · 請更新額度" && row.UsageNote == reason);
+                }
+                row.UsageFailed(new UserError(UsageSession.SignInRequired), token);
+                row.SetUsage(new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 0 }, FetchedAt = DateTimeOffset.UtcNow });
+                Check(row.AvailabilityText == "額度已用完" && !row.UsageNote.Contains("新增帳號"));
+                row.UsageFailed(new UserError(UsageSession.SignInRequired), token);
+                row.SetUsage(new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 75 }, FetchedAt = DateTimeOffset.UtcNow });
+                Check(row.AvailabilityText == "額度可用" && !row.Lines.Single().Stale && !row.UsageNote.Contains("新增帳號"));
+            });
+            test("Saved quota errors hide exception details and ignore canceled or blank user messages", delegate
+            {
+                var row = new AccountRow();
+                foreach (var failure in new Exception[] { new Exception(UsageSession.SignInRequired), new UserError(null), new UserError("  "),
+                    new OperationCanceledException("secret"), new Exception("secret", new UserError(UsageSession.SignInRequired)) })
+                {
+                    row.BeginUsage();
+                    row.UsageFailed(failure, CancellationToken.None);
+                    Check(row.AvailabilityText == "狀態未知 · 請更新額度" && !String.IsNullOrWhiteSpace(row.UsageNote));
+                    Check(row.UsageNote == (failure is OperationCanceledException ? "查詢已取消，請重新更新額度。" : "暫時無法查詢，請稍後重試。"));
+                }
+                row.UsageFailed(new UserError(UsageSession.SignInRequired), new CancellationToken(true));
+                Check(row.UsageNote.Contains("取消") && row.AvailabilityText == "狀態未知 · 請更新額度");
             });
             test("Saved rows refresh independently and late results cannot undo a foreground failure", delegate
             {

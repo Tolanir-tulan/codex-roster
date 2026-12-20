@@ -261,17 +261,18 @@ namespace CodexAccountSwitcher
             var request = row.BackgroundRead = new CancellationTokenSource();
             savedReads.Add(request);
             var account = row.Account;
+            var id = account.Id;
             var auth = account.Auth;
             var cached = row.Usage;
             try
             {
                 AccountUsage usage = null;
+                Exception failure = null;
                 try { usage = await read(account, request.Token); }
-                catch (OperationCanceledException) { if (request.IsCancellationRequested) return; }
-                catch (Exception) { /* A single failed account must not block other rows. */ }
-                if (request.IsCancellationRequested || !List.Items.Contains(row) || row.IsUsageRefreshing ||
-                    row.Usage != cached || row.Account.Auth != auth) return;
-                if (usage == null) row.UsageFailed("無法更新額度。");
+                catch (Exception ex) { failure = ex; }
+                if (request.IsCancellationRequested || !IsCurrentRow(row, id, auth) ||
+                    row.IsUsageRefreshing || row.Usage != cached) return;
+                if (usage == null) row.UsageFailed(failure, request.Token);
                 else row.SetUsage(usage);
             }
             finally

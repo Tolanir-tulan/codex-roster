@@ -53,7 +53,10 @@ namespace CodexAccountSwitcher
         public string Saved { get { return "儲存於 " + Account.SavedAt; } }
         public string Status { get; set; }
         public AccountUsage Usage { get; private set; }
+        // Exception.Message supplies a framework diagnostic when constructed with null.
+        private static readonly string MissingUserErrorMessage = new UserError(null).Message;
         private string usageNote = "尚未查詢額度";
+        private bool signInRequired;
         private bool Expired { get { return Usage != null && !Usage.IsFresh(DateTimeOffset.UtcNow, UsageMaxAge); } }
         public string UsageNote
         {
@@ -74,7 +77,15 @@ namespace CodexAccountSwitcher
         public UsageAvailability Availability
         { get { return Usage == null || IsUsageRefreshing ? UsageAvailability.Unknown : Usage.GetAvailability(DateTimeOffset.UtcNow, UsageMaxAge); } }
         public string AvailabilityText
-        { get { return IsUsageRefreshing ? "查詢中" : Availability == UsageAvailability.Available ? "額度可用" : Availability == UsageAvailability.Exhausted ? "額度已用完" : "狀態未知 · 請更新額度"; } }
+        {
+            get
+            {
+                if (IsUsageRefreshing) return "查詢中";
+                if (signInRequired) return "需要重新登入";
+                return Availability == UsageAvailability.Available ? "額度可用" :
+                    Availability == UsageAvailability.Exhausted ? "額度已用完" : "狀態未知 · 請更新額度";
+            }
+        }
         public Brush AvailabilityBrush
         { get { return Availability == UsageAvailability.Available ? RosterTheme.Primary : Availability == UsageAvailability.Exhausted ? RosterTheme.Warning : RosterTheme.Muted; } }
         public event PropertyChangedEventHandler PropertyChanged;
@@ -123,16 +134,32 @@ namespace CodexAccountSwitcher
         {
             Usage = usage;
             IsUsageRefreshing = false;
+            signInRequired = false;
             var now = DateTimeOffset.UtcNow;
             retryAfter = usage.IsFresh(now, UsageMaxAge) ? default(DateTimeOffset) : now.AddSeconds(30);
             usageNote = (usage.HasMalformedData ? "額度資料異常 · " : usage.FiveHour == null && usage.Weekly == null ? "服務未提供這兩種上限 · " : usage.FiveHour == null && usage.Weekly != null ? "僅提供每週上限，依每週額度判斷 · " : "") + "更新於 " + usage.FetchedAt.ToLocalTime().ToString("HH:mm:ss");
             UpdateLines();
         }
+        internal void UsageFailed(Exception error, CancellationToken token)
+        {
+            bool canceled = token.IsCancellationRequested || error is OperationCanceledException;
+            var userError = canceled ? null : error as UserError;
+            SetUsageFailure(userError == null ? null : userError.Message, canceled);
+        }
         public void UsageFailed(string message)
+        {
+            SetUsageFailure(message, false);
+        }
+        private void SetUsageFailure(string message, bool canceled)
         {
             IsUsageRefreshing = false;
             Usage = null;
             retryAfter = DateTimeOffset.UtcNow.AddSeconds(30);
+            // An inconclusive retry cannot invalidate the previous sign-in instructions.
+            bool hasReason = !String.IsNullOrWhiteSpace(message) && message != MissingUserErrorMessage;
+            if (hasReason) signInRequired = message == UsageSession.SignInRequired;
+            if (signInRequired) message = "請按「＋ 新增帳號」，重新登入同一帳號並選擇同一工作區，再更新額度。";
+            else if (!hasReason) message = canceled ? "查詢已取消，請重新更新額度。" : "暫時無法查詢，請稍後重試。";
             usageNote = message + (Lines != null && Lines.Length > 0 ? "（上次資料，已過期）" : "");
             Notify();
         }
@@ -525,21 +552,37 @@ namespace CodexAccountSwitcher
             UpdateButtons();
         }
 
-        private async Task<AccountUsage> QueryAutomaticUsage(Account account, CancellationToken token)
+        private Task<AccountUsage> QueryAutomaticUsage(Account account, CancellationToken token)
         {
             Refresh();
-            var row = List.Items.Cast<AccountRow>().FirstOrDefault(item => item.Account.Id == account.Id && item.Account.Auth == account.Auth);
+            return QuerySavedUsage(account, token, ReadAccountUsage);
+        }
+
+        private bool IsCurrentRow(AccountRow row, string id, string auth)
+        {
+            return row != null && List.Items.Contains(row) && row.Account.Id == id && row.Account.Auth == auth;
+        }
+
+        // Manual and monitor queries supersede a timer read for the same credentials.
+        internal async Task<AccountUsage> QuerySavedUsage(Account account, CancellationToken token,
+            Func<Account, CancellationToken, Task<AccountUsage>> read)
+        {
+            var id = account.Id;
+            var auth = account.Auth;
+            var row = List.Items.Cast<AccountRow>().FirstOrDefault(item => item.Account.Id == id && item.Account.Auth == auth);
             if (row != null) row.BeginUsage();
             try
             {
-                var result = await ReadAccountUsage(account, token);
+                var result = await read(account, token);
                 token.ThrowIfCancellationRequested();
-                if (row != null && List.Items.Contains(row) && row.Account.Auth == account.Auth) row.SetUsage(result);
+                if (result == null) throw new InvalidOperationException();
+                if (IsCurrentRow(row, id, auth)) row.SetUsage(result);
                 return result;
             }
-            catch
+            catch (Exception ex)
             {
-                if (row != null && List.Items.Contains(row)) row.UsageFailed(token.IsCancellationRequested ? "監看查詢已取消。" : "監看查詢失敗，額度狀態未知。");
+                if (IsCurrentRow(row, id, auth)) row.UsageFailed(ex, token);
+                token.ThrowIfCancellationRequested();
                 throw;
             }
         }
@@ -1029,12 +1072,12 @@ namespace CodexAccountSwitcher
             { vault.Upsert(currentRaw, null); vault.Save(); }
             Element<TextBlock>("CurrentName").Text = current == null ? "尚未登入或使用其他儲存方式" : current.Email;
             Element<TextBlock>("CurrentDetail").Text = current == null ? "可先使用「新增帳號」完成登入。" : current.Plan.ToUpperInvariant() + "  ·  本機快取；實際登入狀態請在 Codex 確認";
-            RebuildRows(selectedId);
+            RebuildRows(vault.Data.Accounts, selectedId);
         }
-        private void RebuildRows(string selectedId)
+        internal void RebuildRows(IEnumerable<Account> accounts, string selectedId)
         {
             var previousRows = List.Items.Cast<AccountRow>().ToList();
-            var rows = vault.Data.Accounts.Select((a, index) =>
+            var rows = accounts.Select((a, index) =>
             {
                 var row = previousRows.FirstOrDefault(r => r.Account.Id == a.Id && r.Account.Auth == a.Auth) ?? new AccountRow();
                 row.Account = a;
@@ -1066,7 +1109,7 @@ namespace CodexAccountSwitcher
             else
             {
                 if (vault == null || !vault.Move(id, direction)) return;
-                RebuildRows(id);
+                RebuildRows(vault.Data.Accounts, id);
             }
             List.ScrollIntoView(List.SelectedItem);
             Status("已更新優先順序，越上方越優先。目前 Codex 登入不變。");
@@ -1121,18 +1164,14 @@ namespace CodexAccountSwitcher
                     {
                         token.ThrowIfCancellationRequested();
                         var row = pending.Dequeue();
-                        row.BeginUsage();
                         Status("正在查詢帳號額度（已完成 " + (completed + failed) + "/" + total + "）… 可按取消。查詢不會切換目前帳號。");
                         try
                         {
-                            var usage = await ReadAccountUsage(row.Account, token);
-                            token.ThrowIfCancellationRequested();
-                            row.SetUsage(usage);
+                            await QuerySavedUsage(row.Account, token, ReadAccountUsage);
                             completed++;
                         }
-                        catch (OperationCanceledException) { row.UsageFailed("查詢已取消，請重新更新額度。"); throw; }
-                        catch (Exception ex)
-                        { row.UsageFailed(ex is UserError ? ex.Message : "暫時無法查詢，請稍後重試。"); failed++; }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception) { failed++; }
                     }
                 };
                 await Task.WhenAll(worker(), worker());
