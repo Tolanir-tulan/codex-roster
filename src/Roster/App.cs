@@ -1234,9 +1234,10 @@ namespace CodexAccountSwitcher
             busy = true; cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(10)); loginUrl = null;
             Element<Button>("BrowserButton").Visibility = Visibility.Collapsed;
             UpdateButtons(); Status("正在開啟官方登入… 請在瀏覽器選擇要新增的帳號。");
+            var login = new LoginSession();
             try
             {
-                using (var login = new LoginSession())
+                using (login)
                 {
                     string raw = await login.Login(Installation.CliExe(), storage, url => Window.Dispatcher.Invoke(new Action(delegate
                     {
@@ -1253,7 +1254,13 @@ namespace CodexAccountSwitcher
             }
             catch (OperationCanceledException) { Status("登入已取消或逾時。目前 Codex 帳號不變。"); }
             catch (Exception ex) { ShowError(ex); }
-            finally { busy = false; loginUrl = null; cancellation.Dispose(); cancellation = null; UpdateButtons(); }
+            finally
+            {
+                busy = false; loginUrl = null; cancellation.Dispose(); cancellation = null; UpdateButtons();
+                // The status line belongs to the login result and subsequent quota refresh.
+                if (login.CleanupWarning != null)
+                    MessageBox.Show(Window, login.CleanupWarning, "登入暫存資料", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
             if (added) await RefreshUsage();
         }
         private async Task Switch(string raw, bool restoring = false)

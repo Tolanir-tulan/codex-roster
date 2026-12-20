@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -11,6 +12,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace CodexAccountSwitcher
 {
@@ -475,39 +477,64 @@ namespace CodexAccountSwitcher
     public sealed class LoginSession : IDisposable
     {
         private Process process;
-        private string folder;
+        private LoginHome home;
         private readonly object gate = new object();
+        private bool disposed, started;
+        public string CleanupWarning { get; private set; }
+
         public async Task<string> Login(string cli, string storage, Action<string> link, CancellationToken cancellation)
         {
             if (cli == null) throw new UserError("找不到 Codex 登入工具，請先安裝並啟動 Codex 桌面 App。");
-            folder = Path.Combine(storage, "login-" + Guid.NewGuid().ToString("N"));
-            Files.PrivateDirectory(folder);
-            var start = new ProcessStartInfo(cli, "app-server --stdio -c cli_auth_credentials_store=\"file\"")
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
-                RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = folder };
-            LocalCodexSnapshot.IsolateHelper(start, folder);
-            foreach (string key in new[] { "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_FEDERATION_RULE_ID" }) start.EnvironmentVariables.Remove(key);
+            lock (gate)
+            {
+                if (started || disposed) throw new InvalidOperationException();
+                started = true;
+            }
             try
             {
-                process = new Process { StartInfo = start };
-                process.ErrorDataReceived += delegate { }; // Drain stderr; never persist auth URLs or tokens.
-                if (!process.Start()) throw new UserError("無法啟動登入工具。");
-                process.BeginErrorReadLine();
-                using (cancellation.Register(Stop))
+                lock (gate)
                 {
-                Send(new { id = 1, method = "initialize", @params = new { clientInfo = new { name = "codex_account_switcher", title = "Codex Roster", version = "1.0.0" } } });
-                    bool started = false;
+                    cancellation.ThrowIfCancellationRequested();
+                    if (disposed) throw new OperationCanceledException();
+                    home = new LoginHome(storage);
+                    string folder = home.Folder;
+                    File.WriteAllText(Path.Combine(folder, "config.toml"),
+                        "cli_auth_credentials_store = \"file\"\r\n" +
+                        "[features]\r\nplugins = false\r\nremote_plugin = false\r\napps = false\r\ndaemon_auto_start = false\r\n",
+                        new UTF8Encoding(false));
+                    var start = new ProcessStartInfo(cli, "app-server --stdio -c cli_auth_credentials_store=\"file\"")
+                    { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+                        RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = folder };
+                    LocalCodexSnapshot.IsolateHelper(start, folder);
+                    foreach (string key in new[] { "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_FEDERATION_RULE_ID" }) start.EnvironmentVariables.Remove(key);
+                    process = Process.Start(start);
+                    if (process == null) throw new UserError("無法啟動登入工具。");
+                    process.ErrorDataReceived += delegate { }; // Drain stderr; never persist auth URLs or tokens.
+                    process.BeginErrorReadLine();
+                }
+                var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using (cancellation.Register(() => cancelled.TrySetResult(true)))
+                {
+                    Send(new { id = 1, method = "initialize", @params = new { clientInfo = new { name = "codex_account_switcher", title = "Codex Roster", version = "1.0.0" } } });
+                    bool requested = false;
                     string loginId = null;
                     while (true)
                     {
                         cancellation.ThrowIfCancellationRequested();
-                        string line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
+                        var read = process.StandardOutput.ReadLineAsync();
+                        if (await Task.WhenAny(read, cancelled.Task).ConfigureAwait(false) != read)
+                        {
+                            ObserveFailure(read);
+                            throw new OperationCanceledException(cancellation);
+                        }
+                        cancellation.ThrowIfCancellationRequested();
+                        string line = await read.ConfigureAwait(false);
                         if (line == null) throw new UserError("登入程序已結束，請重新新增帳號。");
                         var msg = Json.Object(line);
                         if (msg.ContainsKey("error")) throw new UserError("Codex 無法開始登入。請確認網路連線，並關閉其他正在進行的登入視窗後重試。");
-                        if (msg.ContainsKey("id") && Convert.ToString(msg["id"]) == "1" && !started)
+                        if (msg.ContainsKey("id") && Convert.ToString(msg["id"]) == "1" && !requested)
                         {
-                            started = true;
+                            requested = true;
                             Send(new { method = "initialized" });
                             Send(new { id = 2, method = "account/login/start", @params = new { type = "chatgpt" } });
                         }
@@ -529,9 +556,10 @@ namespace CodexAccountSwitcher
                             object success;
                             if (!result.TryGetValue("success", out success) || !Object.Equals(success, true))
                                 throw new UserError("登入未完成，請重試並完成官方瀏覽器登入。");
-                            string raw = Files.ReadAuth(Path.Combine(folder, "auth.json"));
+                            string raw = home.ReadAuth();
                             if (raw == null) throw new UserError("登入未產生檔案快取，可能有系統登入儲存政策限制。");
                             Account.Parse(raw);
+                            cancellation.ThrowIfCancellationRequested();
                             return raw;
                         }
                     }
@@ -543,22 +571,214 @@ namespace CodexAccountSwitcher
         }
         private void Send(object obj)
         { lock (gate) { process.StandardInput.WriteLine(Json.Encode(obj)); process.StandardInput.Flush(); } }
-        private void Stop()
+        private static void ObserveFailure(Task pending)
         {
-            lock (gate)
-            { try { if (process != null && !process.HasExited) { process.Kill(); process.WaitForExit(3000); } } catch { } }
+            pending.ContinueWith(task => { var ignored = task.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
         public void Dispose()
         {
-            Stop();
-            if (process != null) { process.Dispose(); process = null; }
-            if (folder != null && Directory.Exists(folder))
+            lock (gate)
             {
-                // Only remove the GUID directory created by this login instance.
-                try { Directory.Delete(folder, true); }
-                catch { throw new UserError("登入暫存資料無法清除。請關閉本工具後刪除資料夾：" + folder); }
-                folder = null;
+                if (disposed) return;
+                disposed = true;
+                bool stopped = true;
+                if (process != null)
+                {
+                    try
+                    {
+                        if (!process.HasExited)
+                        {
+                            try { process.StandardInput.Close(); } catch { }
+                            if (!process.WaitForExit(500))
+                            {
+                                try { process.Kill(); } catch { }
+                                stopped = process.WaitForExit(2000);
+                            }
+                        }
+                    }
+                    catch { stopped = false; }
+                    try { process.Dispose(); } catch { }
+                }
+                if (home == null) return;
+                try { if (home.Clean(stopped)) return; }
+                catch { } // Cleanup must never replace a login result, error or cancellation.
+                CleanupWarning = "登入暫存資料未完全清除。請關閉 Codex Roster，確認私人資料夾中的登入暫存檔已清除。";
             }
         }
+    }
+
+    // Only the private directory created here can be a cleanup root. Keep the
+    // original file ID so a replacement at the same path is never adopted.
+    internal sealed class LoginHome
+    {
+        internal readonly string Folder;
+        private readonly string storage, name;
+        private readonly FileInformation identity;
+
+        internal LoginHome(string directory)
+        {
+            storage = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            name = "login-" + Guid.NewGuid().ToString("N");
+            Folder = Path.GetFullPath(Path.Combine(storage + Path.DirectorySeparatorChar, name));
+            CheckLocation();
+            if (Directory.Exists(Folder)) throw new IOException();
+            Files.PrivateDirectory(Folder);
+            using (var handle = Open(Folder, ReadAttributes))
+                identity = Inspect(handle, true);
+        }
+
+        private void CheckLocation()
+        {
+            if (Path.GetDirectoryName(Folder).TrimEnd(Path.DirectorySeparatorChar) != storage ||
+                Path.GetFileName(Folder) != name) throw new IOException();
+            var parents = new Stack<string>();
+            for (string path = Path.GetDirectoryName(Folder); path != null; path = Path.GetDirectoryName(path))
+                parents.Push(path);
+            foreach (string path in parents)
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException();
+        }
+
+        private SafeFileHandle OpenHome(uint access = ReadAttributes)
+        {
+            CheckLocation();
+            var handle = Open(Folder, access);
+            try
+            {
+                var info = Inspect(handle, true);
+                if (info.Volume != identity.Volume || info.IndexHigh != identity.IndexHigh || info.IndexLow != identity.IndexLow)
+                    throw new IOException();
+                return handle;
+            }
+            catch { handle.Dispose(); throw; }
+        }
+
+        internal string ReadAuth()
+        {
+            string path = Path.Combine(Folder, "auth.json");
+            using (OpenHome())
+            using (var file = Open(path, ReadAttributes))
+            {
+                if (file.IsInvalid && Marshal.GetLastWin32Error() == 2) return null;
+                Inspect(file, false);
+                return Files.ReadAuth(path);
+            }
+        }
+
+        internal bool Clean(bool stopped)
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                if (attempt > 0) Thread.Sleep(40 << (attempt - 1));
+                try
+                {
+                    using (OpenHome())
+                    {
+                        string path = Extended(Folder);
+                        Remove(path + @"\auth.json", false);
+                        if (!stopped) return false;
+                        Empty(path, 0);
+                    }
+                    using (var root = OpenHome(ReadAttributes | Delete))
+                        MarkForDeletion(root, false);
+                    return true;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return false;
+        }
+
+        // Use extended Win32 paths even in hosts with legacy .NET MAX_PATH limits.
+        private static string Extended(string path)
+        {
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+            return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+        }
+
+        private static void Empty(string directory, int depth)
+        {
+            if (depth > 128) throw new IOException();
+            FindData entry;
+            IntPtr search = FindFirstFile(directory + @"\*", out entry);
+            if (search == new IntPtr(-1))
+            {
+                if (Marshal.GetLastWin32Error() == 2) return;
+                throw new IOException();
+            }
+            try
+            {
+                do
+                {
+                    if (entry.Name == "." || entry.Name == "..") continue;
+                    Remove(directory + "\\" + entry.Name, (entry.Attributes & FileAttributes.Directory) != 0, depth + 1);
+                } while (FindNextFile(search, out entry));
+                if (Marshal.GetLastWin32Error() != 18) throw new IOException(); // ERROR_NO_MORE_FILES
+            }
+            finally { FindClose(search); }
+        }
+
+        private const uint ReadAttributes = 0x80, Delete = 0x10000;
+        private static SafeFileHandle Open(string path, uint access)
+        {
+            // OPEN_REPARSE_POINT | BACKUP_SEMANTICS. Deny rename/delete while examining a directory.
+            return CreateFile(path, access, FileShare.ReadWrite, IntPtr.Zero, FileMode.Open, 0x00200000 | 0x02000000, IntPtr.Zero);
+        }
+        private static FileInformation Inspect(SafeFileHandle file, bool directory)
+        {
+            FileInformation info;
+            if (file.IsInvalid || !GetFileInformationByHandle(file, out info) ||
+                (info.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                ((info.Attributes & FileAttributes.Directory) != 0) != directory || (!directory && info.Links != 1))
+                throw new IOException();
+            return info;
+        }
+        private static void Remove(string path, bool directory, int depth = 0)
+        {
+            using (var file = Open(path, ReadAttributes | Delete))
+            {
+                if (file.IsInvalid && Marshal.GetLastWin32Error() == 2) return;
+                var info = Inspect(file, directory);
+                if (directory) Empty(path, depth);
+                MarkForDeletion(file, (info.Attributes & FileAttributes.ReadOnly) != 0);
+            }
+        }
+        private static void MarkForDeletion(SafeFileHandle file, bool readOnly)
+        {
+            // FileDispositionInfoEx can unlink a read-only Git pack without
+            // changing its attributes or ACL. Fail closed on unsupported volumes.
+            uint flags = readOnly ? 0x11u : 1u; // DELETE | IGNORE_READONLY_ATTRIBUTE
+            if (!SetFileInformationByHandle(file, readOnly ? 21 : 4, ref flags, sizeof(uint))) throw new IOException();
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileInformation
+        {
+            public FileAttributes Attributes;
+            public uint CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh,
+                Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct FindData
+        {
+            public FileAttributes Attributes;
+            public uint CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh,
+                SizeHigh, SizeLow, Reserved0, Reserved1;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string AlternateName;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
+            FileMode mode, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref uint flags, uint size);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindFirstFile(string pattern, out FindData entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool FindNextFile(IntPtr search, out FindData entry);
+        [DllImport("kernel32.dll")]
+        private static extern bool FindClose(IntPtr search);
     }
 }

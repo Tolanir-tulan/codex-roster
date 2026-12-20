@@ -332,35 +332,140 @@ namespace CodexAccountSwitcher
             });
             test("Removing an account also clears its recovery copy", delegate
             { var v = new Vault(Path.Combine(root, "remove-vault")); v.Upsert(a, null); v.Data.PreviousAuth = a; v.Remove(Account.Parse(a).Id); Check(v.Data.Accounts.Count == 0 && v.Data.PreviousAuth == null); });
-            test("Login helper rejects missing CLI without touching current auth", delegate
-            { using (var login = new LoginSession()) Reject(() => login.Login(null, root, url => { }, CancellationToken.None).GetAwaiter().GetResult()); });
-            string fake = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FakeCodex.exe");
-            if (File.Exists(fake))
-            {
-                test("Isolated browser login completes through JSON-RPC and cleans temporary credentials", delegate
-                {
-                    string url = null; string result;
-                    using (var login = new LoginSession()) using (var timeout = new CancellationTokenSource(10000))
-                        result = login.Login(fake, root, value => url = value, timeout.Token).GetAwaiter().GetResult();
-                    Check(url == "https://auth.openai.com/test-only"); Check(Account.Parse(result).Email == "test@example.com");
-                    Check(Directory.GetDirectories(root, "login-*").Length == 0);
-                });
-                test("Cancel isolated login and clean temporary credentials", delegate
-                {
-                    using (var login = new LoginSession()) using (var timeout = new CancellationTokenSource())
-                    {
-                        bool cancelled = false;
-                        try { login.Login(fake, root, value => timeout.Cancel(), timeout.Token).GetAwaiter().GetResult(); }
-                        catch (OperationCanceledException) { cancelled = true; }
-                        Check(cancelled);
-                    }
-                    Check(Directory.GetDirectories(root, "login-*").Length == 0);
-                });
-            }
+            LoginTests(test, root);
             File.WriteAllText(output, Json.Encode(new { passed = passed, failed = failed, count = passed.Count + failed.Count }), Encoding.UTF8);
             // This path is a freshly generated child of the explicit test output directory.
             Directory.Delete(root, true);
             return failed.Count == 0 ? 0 : 1;
+        }
+
+        private static void LoginTests(Action<string, Action> test, string root)
+        {
+            test("Login helper rejects missing CLI without touching current auth", delegate
+            { using (var login = new LoginSession()) Reject(() => login.Login(null, root, url => { }, CancellationToken.None).GetAwaiter().GetResult()); });
+            string fake = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FakeCodex.exe");
+            test("Browser login isolates file credentials and removes long read-only Git packs without touching adjacent data", delegate
+            {
+                Check(File.Exists(fake));
+                string storage = Path.Combine(root, "pack");
+                Files.PrivateDirectory(storage);
+                string sibling = Path.Combine(storage, "login-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(sibling);
+                string sentinel = Path.Combine(sibling, "auth.json");
+                File.WriteAllText(sentinel, "adjacent");
+                string folder = null;
+                using (var login = new LoginSession()) using (var timeout = new CancellationTokenSource(10000))
+                {
+                    string result = login.Login(fake, storage, url =>
+                    {
+                        Check(url == "https://auth.openai.com/test-only");
+                        folder = Directory.GetDirectories(storage, "login-*").Single(path => path != sibling);
+                        Check(Directory.GetAccessControl(folder).AreAccessRulesProtected);
+                        string[] config = File.ReadAllLines(Path.Combine(folder, "config.toml"));
+                        Check(config.First() == "cli_auth_credentials_store = \"file\"");
+                        int features = Array.IndexOf(config, "[features]");
+                        Check(features > 0);
+                        foreach (string feature in new[] { "plugins", "remote_plugin", "apps", "daemon_auto_start" })
+                            Check(config.Skip(features + 1).TakeWhile(line => !line.StartsWith("[")).Contains(feature + " = false"));
+                        CreateReadOnlyPacks(folder);
+                    }, timeout.Token).GetAwaiter().GetResult();
+                    Check(folder != null && Account.Parse(result).Email == "test@example.com");
+                    Check(!Directory.Exists(folder) && login.CleanupWarning == null);
+                    login.Dispose();
+                    Check(File.ReadAllText(sentinel) == "adjacent" && Directory.GetDirectories(storage).Single() == sibling);
+                }
+            });
+            test("Cancelled browser login removes temporary credentials without a warning", delegate
+            {
+                string storage = Path.Combine(root, "cancel");
+                Files.PrivateDirectory(storage);
+                string folder = null;
+                using (var login = new LoginSession()) using (var timeout = new CancellationTokenSource(10000))
+                {
+                    try
+                    {
+                        login.Login(fake, storage, url =>
+                        {
+                            folder = Directory.GetDirectories(storage, "login-*").Single();
+                            Check(File.Exists(Path.Combine(folder, "auth.json")));
+                            timeout.Cancel();
+                        }, timeout.Token).GetAwaiter().GetResult();
+                        Check(false);
+                    }
+                    catch (OperationCanceledException) { Check(folder != null && !Directory.Exists(folder) && login.CleanupWarning == null); }
+                }
+            });
+            test("Locked cache leaves a warning but verified login saves in place and auth is removed", delegate
+            { LockedLogin(fake, root, "save-login"); });
+            test("Locked cache cannot replace a cancelled login", delegate { LockedLogin(fake, root, "stall-login"); });
+            test("Locked cache cannot replace an actual login rejection", delegate { LockedLogin(fake, root, "reject-login"); });
+        }
+
+        // The Framework test host may enforce MAX_PATH on managed file operations.
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern bool CopyFile(string source, string destination, bool failIfExists);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern FileAttributes GetFileAttributes(string path);
+        private static void CreateReadOnlyPacks(string folder)
+        {
+            string pack = Path.Combine(folder, @".tmp\plugins-clone-12345\.git\objects\pack");
+            Directory.CreateDirectory(pack);
+            string fixture = Path.Combine(folder, "pack-fixture");
+            File.WriteAllText(fixture, "fixture");
+            File.SetAttributes(fixture, FileAttributes.ReadOnly);
+            foreach (string extension in new[] { ".idx", ".pack" })
+            {
+                string path = Path.Combine(pack, "pack-" + new string('a', Math.Max(40, 293 - pack.Length)) + extension);
+                Check(path.Length > 293);
+                string extended = path.StartsWith(@"\\") ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+                Check(CopyFile(fixture, extended, true));
+                var attributes = GetFileAttributes(extended);
+                Check(attributes != (FileAttributes)(-1) && (attributes & FileAttributes.ReadOnly) != 0);
+            }
+        }
+
+        private static void LockedLogin(string fake, string root, string scenario)
+        {
+            string storage = Path.Combine(root, scenario);
+            var vault = new Vault(storage);
+            vault.Upsert(Auth("test", "workspace", "test@example.com", "plus", "old"), "Personal");
+            vault.Upsert(Auth("second", "work", "work@example.com", "plus", "other"), "Work");
+            vault.Save();
+            File.WriteAllText(Path.Combine(storage, scenario), "fixture");
+            string auth = null, locked = null, raw = null;
+            FileStream held = null;
+            var elapsed = new System.Diagnostics.Stopwatch();
+            using (var login = new LoginSession()) using (var timeout = new CancellationTokenSource(10000))
+            {
+                try
+                {
+                    raw = login.Login(fake, storage, url =>
+                    {
+                        string folder = Directory.GetDirectories(storage, "login-*").Single();
+                        auth = Path.Combine(folder, "auth.json");
+                        Check(Account.Parse(File.ReadAllText(auth)).Email == "test@example.com");
+                        locked = Path.Combine(folder, "private-sentinel");
+                        held = File.Open(locked, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        if (scenario == "stall-login") { elapsed.Start(); timeout.CancelAfter(100); }
+                    }, timeout.Token).GetAwaiter().GetResult();
+                    Check(scenario == "save-login" && !timeout.IsCancellationRequested);
+                    vault.Upsert(raw, null).PendingLogin = true;
+                    vault.Save();
+                }
+                catch (OperationCanceledException) { Check(scenario == "stall-login" && elapsed.IsRunning && elapsed.ElapsedMilliseconds < 8000); }
+                catch (UserError ex) { Check(scenario == "reject-login" && ex.Message == "登入未完成，請重試並完成官方瀏覽器登入。"); }
+                finally { if (held != null) held.Dispose(); }
+                Check(held != null && File.Exists(locked) && !File.Exists(auth));
+                string warning = login.CleanupWarning;
+                Check(warning == "登入暫存資料未完全清除。請關閉 Codex Roster，確認私人資料夾中的登入暫存檔已清除。");
+                login.Dispose(); login.Dispose();
+                Check(login.CleanupWarning == warning && File.Exists(locked));
+                var accounts = new Vault(storage).Data.Accounts;
+                Check(accounts.Count == 2 && accounts[0].Label == "Personal" && accounts[1].Label == "Work");
+                if (scenario == "save-login")
+                    Check(accounts[0].PendingLogin && accounts[0].Auth == raw && raw.Contains("test-refresh"));
+                else Check(raw == null && !accounts[0].PendingLogin && !accounts[0].Auth.Contains("test-refresh"));
+            }
         }
         private static string InstalledFixture(string root, string fixture, string fullName, string executable, string declaredExecutable)
         {
