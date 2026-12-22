@@ -3,6 +3,8 @@ from dataclasses import replace
 import hashlib
 import os
 from pathlib import Path
+import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -10,16 +12,21 @@ from unittest.mock import Mock, patch
 from ai_bridge import catalog, codex_quota, profile_manager as profiles, providers, task_manager
 
 
+PUBLISHER = b'CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC", L=San Francisco, S=California, C=US\r\n'
+
+
 @unittest.skipUnless(os.name == "nt", "Windows packaged Codex")
 class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         program, local = self.root / "Program Files", self.root / "Local"
-        self.enterContext(patch.dict(os.environ, ProgramFiles=str(program), LOCALAPPDATA=str(local)))
+        self.enterContext(patch.dict(os.environ, ProgramFiles=str(program), LOCALAPPDATA=str(local), PATH=""))
         self.enterContext(patch.object(profiles, "config_root", return_value=self.root))
         self.enterContext(patch.object(profiles, "REPO", self.root / "repo"))
         self.enterContext(patch.object(Path, "home", return_value=self.root / "user"))
-        self.enterContext(patch.object(profiles, "native_tool", return_value=None))
+        self.enterContext(patch.object(profiles, "time")).monotonic.return_value = 1
+        self.signature = subprocess.CompletedProcess([], 0, stdout=PUBLISHER)
+        self.run = self.enterContext(patch.object(subprocess, "run", side_effect=self.windows_probe))
         self.enterContext(patch.object(providers.codex, "validate_customizations"))
         self.package = program / "WindowsApps/OpenAI.Codex_2_x64__test/app/resources/codex.exe"
         self.copy = local / "OpenAI/Codex/bin/abcdef0123456789/codex.exe"
@@ -29,6 +36,116 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
         self.config = self.root / "agents.toml"
         self.config.write_text('[[agents]]\nid="codex-secondary"\nprovider="codex"\n')
         self.agent = profiles.load_agents()["codex-secondary"]
+
+    def windows_probe(self, args, **kwargs):
+        self.assertEqual(kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+        if "Get-Process Codex" in args[-1]:
+            return subprocess.CompletedProcess(args, 0, stdout="")
+        self.assertIn("Get-AuthenticodeSignature -LiteralPath $env:BRIDGE_CODEX_EXE", args[-1])
+        self.assertIn("$s.Status -ne 'Valid'", args[-1])
+        self.assertNotIn(kwargs["env"]["BRIDGE_CODEX_EXE"], args[-1])
+        return self.signature
+
+    def newer_build(self):
+        newer = self.copy.parents[1] / "0123456789abcdef/codex.exe"
+        newer.parent.mkdir()
+        newer.write_bytes(b"build 3")
+        stamp = self.copy.stat().st_mtime_ns + 10**9
+        os.utime(newer, ns=(stamp, stamp))
+        return newer
+
+    async def test_mcp_and_worker_paths_agree_but_rotated_identity_is_rejected(self):
+        self.package.unlink()
+        with patch.dict(os.environ, PATH=str(self.copy.parent)):
+            submitted = profiles.load_agents()[self.agent.id]
+        self.assertEqual(submitted.executable, str(self.copy))
+        worker = profiles.load_agents()[self.agent.id]
+        self.assertEqual(worker.launch_executable, str(self.copy))
+        self.assertEqual(task_manager.identity(worker), task_manager.identity(submitted))
+        self.run.assert_called_once()
+        self.assertEqual(self.run.call_args.kwargs["env"]["BRIDGE_CODEX_EXE"], str(self.copy))
+
+        newer = self.newer_build()
+        self.assertEqual(profiles.load_agents()[self.agent.id].executable, str(newer))
+        req = dict(identity=task_manager.identity(submitted), agent_id=self.agent.id)
+        store = Mock()
+        with patch.object(providers, "inspect_agent") as inspect:
+            await task_manager.execute(store, self.root, "changed", req)
+        inspect.assert_not_awaited()
+        self.assertEqual(store.finish.call_args.args[2]["error"]["message"],
+                         "Agent configuration changed after submission")
+
+    def test_cached_miss_install_rotation_and_child_path(self):
+        self.package.unlink()
+        self.copy.unlink()
+        root = self.copy.parents[1]
+        (root / "codex.exe").write_bytes(b"stale")
+        (root / "invalid").mkdir()
+        (root / "invalid/codex.exe").write_bytes(b"wrong folder")
+        os.environ["PATH"] = os.pathsep.join(map(str, (self.copy.parent, root, self.root / "tools")))
+        for _ in range(3):
+            self.assertIsNone(profiles.find_executable("codex"))
+        self.run.assert_called_once()  # Only the legacy running-package probe.
+        self.run.reset_mock()
+        self.copy.write_bytes(b"build 2")
+        for _ in range(3):
+            self.assertEqual(profiles.find_executable("codex"), str(self.copy))
+        self.run.assert_called_once()
+        newer = self.newer_build()
+        updated = profiles.load_agents()[self.agent.id]
+        self.assertEqual(updated.executable, str(newer))
+        self.assertEqual(profiles.find_executable("codex", str(self.copy)), str(self.copy))
+        before = os.environ["PATH"]
+        env = profiles.agent_env(updated)
+        self.assertEqual(env["PATH"].split(os.pathsep)[0], str(newer.parent))
+        self.assertIn(str(self.root / "tools"), env["PATH"])
+        self.assertEqual(os.environ["PATH"], before)
+        self.assertEqual(env["CODEX_HOME"], str(updated.profile_directory))
+        newer.unlink()
+        self.assertEqual(profiles.find_executable("codex"), str(self.copy))
+        self.assertEqual(self.run.call_count, 2)
+
+    def test_signature_failures_cannot_fall_through_to_path(self):
+        self.package.unlink()
+        os.environ["PATH"] = str(self.copy.parent)
+        for code, subject in [(1, PUBLISHER), (0, b""), (0, PUBLISHER.replace(b"LLC", b"LLC Labs", 1)),
+                              (0, PUBLISHER.replace(b'O="OpenAI', b'O="Other')), (0, b"extra\n" + PUBLISHER)]:
+            with self.subTest(code=code, subject=subject):
+                profiles._signed_codex.cache_clear()
+                self.signature = subprocess.CompletedProcess([], code, stdout=subject)
+                self.assertIsNone(profiles._resolve_executable("codex"))
+                self.assertIsNone(profiles.find_executable("codex", str(self.copy)))
+        for error in (OSError(), subprocess.TimeoutExpired("powershell", 15)):
+            profiles._signed_codex.cache_clear()
+            self.run.side_effect = error
+            self.assertIsNone(profiles._resolve_executable("codex"))
+
+    def test_replacement_with_restored_mtime_is_rechecked_before_launch(self):
+        self.package.unlink()
+        agent = profiles.load_agents()[self.agent.id]
+        self.assertEqual(agent.launch_executable, str(self.copy))
+        stamp = self.copy.stat().st_mtime_ns
+        self.copy.write_bytes(b"changed")
+        os.utime(self.copy, ns=(stamp, stamp))
+        self.signature = subprocess.CompletedProcess([], 1, stdout=b"")
+        with self.assertRaisesRegex(ValueError, "Unverified"):
+            providers.build_command(agent, "read_only", None, "test")
+        self.assertIsNone(profiles.find_executable("codex"))
+
+    def test_reparse_points_are_ignored_even_on_path(self):
+        self.package.unlink()
+        os.environ["PATH"] = str(self.copy.parent)
+        original = Path.lstat
+        for linked in (self.copy, self.copy.parent, self.copy.parents[1], self.copy.parents[3]):
+            def lstat(path):
+                info = original(path)
+                if path == linked:
+                    return Mock(st_mode=info.st_mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                return info
+            with self.subTest(linked=linked), patch.object(Path, "lstat", lstat):
+                self.assertIsNone(profiles._resolve_executable("codex"))
+        self.assertTrue(all("Get-Process" in call.args[0][-1] for call in self.run.call_args_list))
 
     async def test_old_mcp_identity_runs_inspected_copy_and_still_rejects_changes(self):
         legacy = ("codex", str(self.agent.profile_directory), str(self.package), None, {})

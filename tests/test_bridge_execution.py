@@ -151,6 +151,7 @@ sys.exit(0 if closed.wait(5) else 1)
     @unittest.skipUnless(os.name == "nt", "PowerShell executable discovery")
     def test_codex_discovery_is_hidden(self):
         with patch.object(Path, "glob", return_value=[]), patch.object(profile_manager, "native_tool", return_value=None), \
+                patch.object(profile_manager, "_codex_builds", return_value=()), \
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")) as run:
             profile_manager._resolve_executable("codex")
         self.assertIn("-NonInteractive", run.call_args.args[0])

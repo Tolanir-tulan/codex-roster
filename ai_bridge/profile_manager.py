@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tomllib
 from functools import lru_cache
@@ -35,10 +36,97 @@ class Agent:
 
     @property
     def launch_executable(self) -> str | None:
-        # Keep executable stable for task identities from already-running MCP servers.
-        if self.auto_executable and self.provider == "codex" and os.name == "nt" and self.executable:
-            return _local_codex_copy(Path(self.executable)) or self.executable
+        if self.provider == "codex" and os.name == "nt" and self.executable:
+            path = Path(self.executable)
+            if _managed_codex(path) and not _trusted_codex(path):
+                raise ValueError("Unverified Codex CLI")
+            # Keep the package path stable for identities from already-running MCP servers.
+            if self.auto_executable:
+                return _local_codex_copy(path) or self.executable
         return self.executable
+
+
+def _managed_codex(path: Path) -> bool:
+    # Also guard PATH entries when the process has an isolated LOCALAPPDATA.
+    return any(parent.match("OpenAI/Codex/bin") for parent in path.parents)
+
+
+def _plain_directory(path: Path) -> bool:
+    info = path.lstat()
+    return stat.S_ISDIR(info.st_mode) and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _codex_identity(path: Path):
+    """Fingerprint a plain build, including NTFS change time even if mtime is restored."""
+    if (not path.is_absolute() or not path.match("OpenAI/Codex/bin/*/codex.exe")
+            or not re.fullmatch(r"[0-9a-fA-F]{16}", path.parent.name)):
+        return None
+    try:
+        if not all(_plain_directory(p) for p in reversed(path.parents)):
+            return None
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or not info.st_size
+                or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return None
+        import ctypes
+        import msvcrt
+
+        # Windows st_ctime can be the creation time. FILE_BASIC_INFO has four
+        # timestamps followed by the attributes and padding.
+        with path.open("rb") as stream:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+            basic = (ctypes.c_longlong * 5)()
+            if not ctypes.windll.kernel32.GetFileInformationByHandleEx(
+                    handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)):
+                return None
+        return info.st_mtime_ns, info.st_dev, info.st_ino, info.st_size, basic[3]
+    except OSError:
+        return None
+
+
+def _codex_builds():
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    root = local / "OpenAI/Codex/bin"
+    try:
+        if local.is_absolute() and all(_plain_directory(p) for p in (*reversed(root.parents), root)):
+            builds = []
+            for folder in root.iterdir():
+                path = folder / "codex.exe"
+                if identity := _codex_identity(path):
+                    builds.append((path, identity))
+            # Hashes aren't versions. Prefer the newest CLI, breaking ties by path.
+            return tuple(sorted(builds, key=lambda item: (item[1][0], item[0]), reverse=True))
+    except OSError:
+        pass
+    return ()
+
+
+@lru_cache(maxsize=16)
+def _signed_codex(path, identity, window):
+    # Keep the literal filename out of PowerShell source and PATH out of tool lookup.
+    script = r"""
+    $ErrorActionPreference = 'Stop'
+    $s = Get-AuthenticodeSignature -LiteralPath $env:BRIDGE_CODEX_EXE
+    if ($s.Status -ne 'Valid') { exit 1 }
+    $s.SignerCertificate.Subject
+    """
+    try:
+        ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run(
+            [ps, "-NoProfile", "-NonInteractive", "-Command", script],
+            env={**os.environ, "BRIDGE_CODEX_EXE": str(path), "PSModulePath": str(ps.parent / "Modules")},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=BACKGROUND_CREATION_FLAGS, timeout=15, check=False)
+        return result.returncode == 0 and re.fullmatch(
+            rb'CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC"(?:, .*)?', result.stdout.strip()) is not None
+    except (KeyError, OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _trusted_codex(path: Path) -> bool:
+    identity = _codex_identity(path)
+    return (identity is not None and _signed_codex(path, identity, int(time.monotonic() // 300))
+            and identity == _codex_identity(path))
 
 
 def _same_contents(package: Path, candidate: Path) -> bool:
@@ -151,11 +239,15 @@ def native_tool(name: str) -> str | None:
         for filename in names:
             candidate = directory / filename
             if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate.resolve())
+                resolved = candidate.resolve()
+                if (os.name == "nt" and filename.lower() == "codex.exe"
+                        and _managed_codex(candidate) and candidate != resolved):
+                    continue  # Don't resolve a managed junction into an ordinary PATH executable.
+                return str(resolved)
     return None
 
 
-def _resolve_executable(provider: str, explicit: str | None = None) -> str | None:
+def _resolve_executable(provider: str, explicit: str | None = None, *, builds=None) -> str | None:
     name = {"codex": "codex", "gemini": "gemini", "antigravity": "agy", "claude": "claude"}.get(provider)
     if not name:
         raise ValueError(f"Unsupported provider: {provider}")
@@ -176,6 +268,9 @@ def _resolve_executable(provider: str, explicit: str | None = None) -> str | Non
                 candidates.extend(sorted((Path(program_files) / "WindowsApps").glob("OpenAI.Codex_*/app/resources/codex.exe"), reverse=True))
             candidates.extend(sorted((Path.home() / ".codex" / "bin").glob("**/codex.exe"), reverse=True))
             if os.name == "nt" and not any(p.is_file() for p in candidates):
+                for path, _ in _codex_builds() if builds is None else builds:
+                    if _trusted_codex(path):
+                        return str(path.resolve())
                 try:
                     ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
                     process = subprocess.run(
@@ -185,7 +280,7 @@ def _resolve_executable(provider: str, explicit: str | None = None) -> str | Non
                         creationflags=BACKGROUND_CREATION_FLAGS)
                     candidates.extend(Path(p.strip()) for p in process.stdout.splitlines()
                                       if Path(p.strip()).parent.name.lower() == "resources")
-                except (OSError, subprocess.TimeoutExpired):
+                except (KeyError, OSError, subprocess.TimeoutExpired):
                     pass
         if provider == "claude":
             candidates.append(Path.home() / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude"))
@@ -201,6 +296,9 @@ def _resolve_executable(provider: str, explicit: str | None = None) -> str | Non
         allowed = os.name != "nt" or ext == ".exe" or (provider == "gemini" and ext in {".js", ".mjs"})
         if allowed and path.is_file() and ext not in {".cmd", ".bat", ".ps1"}:
             resolved = path.resolve()
+            if provider == "codex" and os.name == "nt" and (_managed_codex(path) or _managed_codex(resolved)):
+                if path != resolved or not _trusted_codex(resolved):
+                    continue
             if provider == "claude" and claude_desktop.bundled(resolved) and not claude_desktop.trusted(resolved):
                 continue
             return str(resolved)
@@ -212,8 +310,11 @@ def _resolve_executable(provider: str, explicit: str | None = None) -> str | Non
 def find_executable(provider: str, explicit: str | None = None) -> str | None:
     if explicit:
         return _resolve_executable(provider, explicit)
+    # Include the live builds even for cached misses and still-present old versions.
+    builds = _codex_builds() if provider == "codex" and os.name == "nt" else ()
     result = _find_default(provider, int(time.monotonic() // 30), os.environ.get("PATH"), str(Path.home()),
-                           os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA"), os.environ.get("ProgramFiles"))
+                           os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA"), os.environ.get("ProgramFiles"),
+                           builds)
     if provider == "codex" and os.name == "nt" and result and not Path(result).is_file():
         return _resolve_executable(provider)
     if provider == "claude" and result and claude_desktop.bundled(Path(result)) and not claude_desktop.trusted(Path(result)):
@@ -222,9 +323,9 @@ def find_executable(provider: str, explicit: str | None = None) -> str | None:
 
 
 @lru_cache(maxsize=32)
-def _find_default(provider, window, path, home, local, roaming, program_files):
+def _find_default(provider, window, path, home, local, roaming, program_files, builds):
     try:
-        return _resolve_executable(provider)
+        return _resolve_executable(provider, builds=builds)
     except OSError:
         if provider != "claude":
             raise
@@ -335,6 +436,11 @@ def agent_env(agent: Agent) -> dict[str, str]:
         env["TMP"] = env["TMPDIR"] = env["TEMP"]
     if agent.provider == "codex":
         env["CODEX_HOME"] = str(profile)
+        if os.name == "nt" and agent.executable and _managed_codex(Path(agent.executable)):
+            # A long-lived worker may have inherited a previous build's helper directory.
+            folder = Path(agent.launch_executable).parent
+            entries = env.get("PATH", "").split(os.pathsep)
+            env["PATH"] = os.pathsep.join([str(folder), *(p for p in entries if p and Path(p.strip('"')) != folder)])
     elif agent.provider == "gemini" and profile is not None:
         env["GEMINI_CLI_HOME"] = str(profile)
     elif agent.provider == "claude":
