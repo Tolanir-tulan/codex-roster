@@ -144,6 +144,18 @@ namespace CodexAccountSwitcher
             DateTime ignored;
             return ReadPrivateText(path, out ignored);
         }
+        // Deny rename/delete for the lifetime of a host, or while using a catalog root.
+        internal static SafeFileHandle PinDirectory(string path)
+        {
+            VerifyPrivate(path, false);
+            var handle = OpenMetadataFile(path, 0x80000000, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+            MetadataFileInformation info;
+            if (!handle.IsInvalid && ReadMetadataInformation(handle, out info) &&
+                (info.Attributes & (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint)) == (uint)FileAttributes.Directory)
+                return handle;
+            handle.Dispose();
+            throw new IOException("Desktop directory could not be pinned.");
+        }
         private static string ReadPrivateText(string path, out DateTime writtenUtc)
         {
             string fullPath = Path.GetFullPath(path);
@@ -221,10 +233,23 @@ namespace CodexAccountSwitcher
         }
         internal static DesktopHostSpecification ReadSpecification(string path)
         {
-            string text = ReadPrivateText(path); var raw = ManagedBridge.Parse(text); object first;
+            DateTime ignored;
+            return ReadSpecification(path, false, out ignored);
+        }
+        internal static DesktopHostSpecification ReadSpecification(string path, bool requireBootstrap, out DateTime writtenUtc)
+        {
+            string text = ReadPrivateText(path, out writtenUtc); var raw = ManagedBridge.Parse(text); object first;
             if (raw == null || Count(raw, "ProtocolVersion") != 1 || !raw.TryGetValue("FirstEnable", out first) || !(first is bool)) throw new IOException("Desktop launch fields missing.");
+            if (requireBootstrap) ValidateIdentity(raw["BootstrapHost"]);
             RequireOptionalBool(raw, "BlockLocalWork");
             return new JavaScriptSerializer { MaxJsonLength = 131072 }.Deserialize<DesktopHostSpecification>(text);
+        }
+        internal static bool ExpiredLaunchFailure(string path, DateTime launched, DateTime now)
+        {
+            DateTime written;
+            var marker = ManagedBridge.Parse(ReadPrivateText(path, out written));
+            return Flag(marker, "failed") && marker.Count == 2 && !String.IsNullOrWhiteSpace(Text(marker, "code")) &&
+                launched <= written && written <= now.AddDays(-1);
         }
         internal static DesktopIntegrationConfiguration ReadConfiguration(string path)
         {
@@ -450,18 +475,141 @@ namespace CodexAccountSwitcher
             // An authorized host applies this choice when it next launches the App.
             DesktopSessionFiles.CreatePrivate(integration); DesktopSessionFiles.Write(configuration, config);
         }
-        private List<DesktopSessionState> Records()
+        private const int MaximumSessions = 64;
+        private const int RetainedSessions = 48;
+
+        // Serialize recount and reservation across controllers, including different Windows sessions.
+        private T WithCatalog<T>(Func<T> action)
+        {
+            string name;
+            using (var identity = WindowsIdentity.GetCurrent())
+            using (var sha = SHA256.Create())
+                name = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity.User.Value + "\n" + sessions.ToUpperInvariant())));
+            using (var mutex = new Mutex(false, @"Global\CodexAccountSwitcher.DesktopCatalog." + name))
+            {
+                try { if (!mutex.WaitOne(10000)) throw new IOException("Desktop catalog is busy."); }
+                catch (AbandonedMutexException) { /* Always enumerate again after acquiring the mutex. */ }
+                try { return action(); }
+                finally { mutex.ReleaseMutex(); }
+            }
+        }
+        private bool CanArchive(string folder, DateTime now)
+        {
+            Guid guid;
+            string id = Path.GetFileName(folder);
+            if (!Guid.TryParseExact(id, "N", out guid) || guid.ToString("N") != id) return false;
+            DesktopSessionFiles.VerifyPrivate(folder, false);
+            var entries = Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).ToArray();
+            bool failed = entries.Contains("launch-error.json");
+            if (!entries.Contains("launch.json")) return false;
+            if (failed && entries.Length != 2) return false;
+            if (!failed && (!entries.Contains("session.json") || entries.Any(e => e != "launch.json" && e != "session.json" && e != "members"))) return false;
+            DateTime launched;
+            var spec = DesktopSessionFiles.ReadSpecification(Path.Combine(folder, "launch.json"), true, out launched);
+            if (spec.SessionId != id || spec.Directory != folder || spec.ConfigurationPath != configuration ||
+                spec.Home != home || String.IsNullOrWhiteSpace(spec.AuthorizationGeneration) ||
+                !Path.IsPathRooted(spec.HostExecutable) || !Path.IsPathRooted(spec.AppExecutable) ||
+                !DesktopSessionFiles.ValidBootstrap(spec.BootstrapHost, spec.HostExecutable, spec.BootstrapHost.SessionId) ||
+                !DesktopNative.ConfirmedExited(spec.BootstrapHost)) return false;
+            if (failed) return DesktopSessionFiles.ExpiredLaunchFailure(Path.Combine(folder, "launch-error.json"), launched, now);
+            // "exited" is a terminal owner cleanup, not a known/idle or restorable snapshot.
+            var state = DesktopSessionFiles.ReadSnapshot(Path.Combine(folder, "session.json"));
+            return state.SessionId == id && DesktopSessionFiles.Canonical(state.Home) == home &&
+                state.State == "exited" && state.Generation > 0 && state.OwnerExitCleanup && state.AppExitConfirmed && state.AllBackendsExited &&
+                !state.BackendExitCode.HasValue && !state.TransportReady && state.ActiveTurns == 0 &&
+                state.PendingRequests == 0 && state.BackgroundTerminals == 0 && state.CatalogWrittenUtc >= launched &&
+                state.CatalogWrittenUtc <= now.AddMinutes(-2) && state.App != null &&
+                String.Equals(state.Host.ExecutablePath, spec.HostExecutable, StringComparison.OrdinalIgnoreCase) &&
+                String.Equals(state.App.ExecutablePath, spec.AppExecutable, StringComparison.OrdinalIgnoreCase) &&
+                state.OwnedActors.Any(a => DesktopSessionFiles.IdentityEquals(a, state.Host)) &&
+                DesktopNative.ConfirmedExited(state.Host) && DesktopNative.ConfirmedExited(state.App) &&
+                state.OwnedActors.All(DesktopNative.ConfirmedExited) &&
+                (!entries.Contains("members") || MembersCleared(Path.Combine(folder, "members")));
+        }
+        private static bool MembersCleared(string members)
+        {
+            // A disposed bridge removes its catalog, leaving only empty generation directories.
+            DesktopSessionFiles.VerifyPrivate(members, false);
+            foreach (string path in Directory.EnumerateFileSystemEntries(members))
+            {
+                int generation;
+                if (!Int32.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out generation) || generation <= 0)
+                    return false;
+                DesktopSessionFiles.VerifyPrivate(path, false);
+                if (Directory.EnumerateFileSystemEntries(path).Any()) return false;
+            }
+            return true;
+        }
+        private void ArchiveOldSessions(DirectoryInfo[] folders)
+        {
+            string archive = Path.Combine(integration, "sessions-archive");
+            using (DesktopSessionFiles.PinDirectory(integration))
+            using (DesktopSessionFiles.PinDirectory(sessions))
+            {
+                DesktopSessionFiles.CreatePrivate(archive);
+                using (DesktopSessionFiles.PinDirectory(archive))
+                {
+                    int remaining = folders.Length;
+                    var now = DateTime.UtcNow;
+                    foreach (var candidate in folders.OrderBy(d => d.LastWriteTimeUtc))
+                    {
+                        try
+                        {
+                            if ((candidate.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                            string folder = candidate.FullName;
+                            DateTime observed = candidate.LastWriteTimeUtc;
+                            using (DesktopSessionFiles.PinDirectory(folder))
+                            {
+                                if (!CanArchive(folder, now)) continue;
+                                candidate.Refresh();
+                                if (!candidate.Exists || candidate.LastWriteTimeUtc != observed || !CanArchive(folder, now)) continue;
+                            }
+                            // A host's own pin vetoes this rename even if it started during validation.
+                            Directory.Move(folder, Path.Combine(archive, candidate.Name));
+                            if (--remaining <= RetainedSessions) break;
+                        }
+                        catch (Exception) { /* Unverified, locked or conflicting entries still count. */ }
+                    }
+                }
+            }
+        }
+        private string[] SessionFolders(bool reserve)
+        {
+            DesktopSessionFiles.VerifyPrivate(sessions, false);
+            var folders = new DirectoryInfo(sessions).GetDirectories();
+            int limit = MaximumSessions - (reserve ? 1 : 0);
+            if (folders.Length <= limit) return folders.Select(d => d.FullName).ToArray();
+            try { ArchiveOldSessions(folders); }
+            catch (Exception) { /* Archiving is optional. The original limit is mandatory. */ }
+            DesktopSessionFiles.VerifyPrivate(sessions, false);
+            var remaining = Directory.GetDirectories(sessions);
+            if (remaining.Length > limit) throw new UserError("桌面整合記錄過多，請先檢查先前工作階段。");
+            return remaining;
+        }
+        internal string ReserveSession()
+        {
+            return WithCatalog(() => {
+                SessionFolders(true);
+                string directory = Path.Combine(sessions, Guid.NewGuid().ToString("N"));
+                DesktopSessionFiles.CreatePrivate(directory);
+                return directory;
+            });
+        }
+        private List<DesktopSessionState> Records() { return WithCatalog(ReadRecords); }
+        private List<DesktopSessionState> ReadRecords()
         {
             var result = new List<DesktopSessionState>();
-            if (!Directory.Exists(sessions)) return result;
-            DesktopSessionFiles.VerifyPrivate(sessions, false);
-            var folders = Directory.GetDirectories(sessions);
-            if (folders.Length > 64) throw new UserError("桌面整合記錄過多，請先檢查先前工作階段。");
-            foreach (string folder in folders)
+            try { File.GetAttributes(sessions); }
+            catch (FileNotFoundException) { return result; }
+            catch (DirectoryNotFoundException) { return result; }
+            foreach (string folder in SessionFolders(false))
             {
-                string path = Path.Combine(folder, "session.json"); if (!File.Exists(path)) continue;
+                string path = Path.Combine(folder, "session.json");
                 try
                 {
+                    DesktopSessionFiles.VerifyPrivate(folder, false);
+                    try { File.GetAttributes(path); }
+                    catch (FileNotFoundException) { continue; }
                     var record = DesktopSessionFiles.ReadSnapshot(path); Guid id;
                     if (record == null || record.ProtocolVersion != 1 || !Guid.TryParseExact(record.SessionId, "N", out id) || Path.GetFileName(folder) != record.SessionId ||
                         record.Generation < 0 || record.Host == null || record.Host.Pid <= 0 || record.OwnedActors == null || record.OwnedActors.Count > 256 ||
@@ -610,8 +758,7 @@ namespace CodexAccountSwitcher
             string uiProfile = DesktopSessionFiles.CapturePath("CODEX_ELECTRON_USER_DATA_PATH"), sqliteHome = DesktopSessionFiles.CapturePath("CODEX_SQLITE_HOME");
             DesktopSessionFiles.CreatePrivate(integration); DesktopSessionFiles.CreatePrivate(sessions);
             string authorization = firstEnable ? Guid.NewGuid().ToString("N") : config.AuthorizationGeneration;
-            string id = Guid.NewGuid().ToString("N"), directory = Path.Combine(sessions, id);
-            DesktopSessionFiles.CreatePrivate(directory);
+            string directory = ReserveSession(), id = Path.GetFileName(directory);
             config.Enabled = true; config.ControlRequested = true; config.AuthorizationGeneration = authorization;
             DesktopSessionFiles.Write(configuration, config);
             var specification = new DesktopHostSpecification { ProtocolVersion = 1, SessionId = id, Directory = directory, Home = home,

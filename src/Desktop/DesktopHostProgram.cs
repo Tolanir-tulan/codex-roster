@@ -21,10 +21,13 @@ namespace CodexAccountSwitcher
         public static int Main(string[] args)
         {
             string validatedDirectory = null;
+            IDisposable sessionPin = null;
             try
             {
                 if (args.Length != 2 || (args[0] != "--launch" && args[0] != "--inside-package")) return 2;
-                string path = Path.GetFullPath(args[1]); var spec = DesktopSessionFiles.ReadSpecification(path);
+                string path = Path.GetFullPath(args[1]);
+                sessionPin = DesktopSessionFiles.PinDirectory(Path.GetDirectoryName(path));
+                var spec = DesktopSessionFiles.ReadSpecification(path);
                 DesktopRuntimeHost.ValidateSpecification(spec, path); validatedDirectory = spec.Directory;
                 if (args[0] == "--launch")
                 {
@@ -55,6 +58,7 @@ namespace CodexAccountSwitcher
                     try { DesktopSessionFiles.Write(Path.Combine(validatedDirectory, "launch-error.json"), new { failed = true, code = error.GetType().Name }); } catch { }
                 return 1;
             }
+            finally { if (sessionPin != null) sessionPin.Dispose(); }
         }
     }
 

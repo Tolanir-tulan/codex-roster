@@ -1021,6 +1021,141 @@ namespace CodexAccountSwitcher
             return new DesktopProcessIdentity { Pid = Int32.MaxValue, ParentPid = 0, SessionId = Process.GetCurrentProcess().SessionId,
                 StartedUtc = "2026-01-01T00:00:00.0000000Z", ExecutablePath = executable };
         }
+        private sealed class CatalogFixture : IDisposable
+        {
+            internal readonly string Root, Sessions, Archive;
+            internal readonly DesktopSessionClient Client;
+            internal readonly DateTime Old = DateTime.UtcNow.AddDays(-2);
+            internal CatalogFixture()
+            {
+                Root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+                string integration = Path.Combine(Root, "integrations", "desktop");
+                Sessions = Path.Combine(integration, "sessions");
+                Archive = Path.Combine(integration, "sessions-archive");
+                DesktopSessionFiles.CreatePrivate(Root);
+                DesktopSessionFiles.CreatePrivate(integration);
+                DesktopSessionFiles.CreatePrivate(Sessions);
+                Client = new DesktopSessionClient(Root, Root, () => new List<ProcessBlocker>());
+            }
+            internal string Add(string stage, string folder = null, Action<DesktopSessionState> change = null, DesktopProcessIdentity bootstrap = null)
+            {
+                folder = folder ?? Path.Combine(Sessions, Guid.NewGuid().ToString("N"));
+                DesktopSessionFiles.CreatePrivate(folder);
+                string id = Path.GetFileName(folder);
+                var host = DeadCatalogIdentity(Path.Combine(Root, "DesktopRuntimeHost.exe"));
+                var app = DeadCatalogIdentity(Path.Combine(Root, "Codex.exe"));
+                string launch = Path.Combine(folder, "launch.json");
+                DesktopSessionFiles.Write(launch, new DesktopHostSpecification { ProtocolVersion = 1, SessionId = id,
+                    Directory = folder, Home = Root, ConfigurationPath = Path.Combine(Path.GetDirectoryName(Sessions), "config.json"),
+                    HostExecutable = (bootstrap ?? host).ExecutablePath, AppExecutable = app.ExecutablePath, BootstrapHost = bootstrap ?? host,
+                    AuthorizationGeneration = Guid.NewGuid().ToString("N") });
+                File.SetLastWriteTimeUtc(launch, Old.AddMinutes(-1));
+                if (stage == null) return folder;
+                string path = Path.Combine(folder, stage == "failed" ? "launch-error.json" : "session.json");
+                if (stage == "failed") DesktopSessionFiles.Write(path, new { failed = true, code = "IOException" });
+                else
+                {
+                    DesktopSessionFiles.CreatePrivate(Path.Combine(folder, "members", "1"));
+                    var state = new DesktopSessionState { SessionId = id, Home = Root, Generation = 1, Host = host, App = app,
+                        PipeName = "CodexAccountSwitcher.desktop." + id, State = stage, OwnedActors = new List<DesktopProcessIdentity> { host },
+                        OwnerExitCleanup = stage == "exited", AppExitConfirmed = true, AllBackendsExited = true,
+                        Known = stage == "quiesced", Idle = stage == "quiesced" };
+                    if (change != null) change(state);
+                    DesktopSessionFiles.Write(path, state);
+                }
+                File.SetLastWriteTimeUtc(path, Old);
+                return folder;
+            }
+            internal void Fill(int count)
+            {
+                for (int i = Directory.GetDirectories(Sessions).Length; i < count; i++)
+                    DesktopSessionFiles.CreatePrivate(Path.Combine(Sessions, Guid.NewGuid().ToString("N")));
+            }
+            internal void Inspect() { Client.InspectAsync(CancellationToken.None).GetAwaiter().GetResult(); }
+            internal bool LimitBlocked(Action action)
+            {
+                try { action(); return false; }
+                catch (UserError error) { return error.Message.Contains("桌面整合記錄過多"); }
+            }
+            public void Dispose()
+            {
+                ManagedBridge.EnsureNoReparsePoint(Root);
+                Directory.Delete(Root, true);
+            }
+        }
+        private static void RegisterCatalogTests(Action<string, Action> test)
+        {
+            test("Desktop catalog recovers 61 snapshots and four expired failed launches before inspection", delegate
+            {
+                using (var f = new CatalogFixture())
+                {
+                    for (int i = 0; i < 61; i++) f.Add("running");
+                    for (int i = 0; i < 4; i++) f.Add("failed");
+                    f.Inspect();
+                    Check(Directory.GetDirectories(f.Sessions).Length == 61 && Directory.GetDirectories(f.Archive).Length == 4 &&
+                        Directory.GetDirectories(f.Archive).All(d => File.Exists(Path.Combine(d, "launch-error.json"))), "Failed launches were not archived intact.");
+                }
+            });
+            test("Desktop catalog reserves at 64 and repeatedly archives only terminal sessions", delegate
+            {
+                using (var f = new CatalogFixture())
+                {
+                    for (int i = 0; i < 64; i++) f.Add("exited");
+                    for (int i = 0; i < 96; i++)
+                    {
+                        f.Add("exited", f.Client.ReserveSession());
+                        Check(Directory.GetDirectories(f.Sessions).Length <= 64, "Reservation exceeded the catalog limit.");
+                    }
+                    Check(Directory.GetDirectories(f.Archive).Length == 96, "Repeated reservations lost history.");
+                }
+            });
+            test("Desktop catalog retains live, recovering, ambiguous, locked and recent entries", delegate
+            {
+                using (var f = new CatalogFixture())
+                {
+                    foreach (var stage in new[] { null, "starting", "running", "quiesced", "prepared", "recoveryRequired", "ownerExitCleanup", "unknown" }) f.Add(stage);
+                    var live = DesktopNative.Identity(Process.GetCurrentProcess().Id);
+                    Check(live != null, "Test process identity unavailable.");
+                    f.Add("failed", bootstrap: live);
+                    f.Add("exited", null, s => s.OwnedActors.Add(live));
+                    f.Add("exited", null, s => s.App = live);
+                    f.Add("exited", null, s => s.AllBackendsExited = false);
+                    f.Add("exited", null, s => s.AppExitConfirmed = false);
+                    DesktopSessionFiles.Write(Path.Combine(f.Add("exited"), "members", "1", "stale.json"), new { State = "running" });
+                    File.SetLastWriteTimeUtc(Path.Combine(f.Add("exited"), "session.json"), DateTime.UtcNow);
+                    File.SetLastWriteTimeUtc(Path.Combine(f.Add("failed"), "launch-error.json"), DateTime.UtcNow);
+                    string invalid = Path.Combine(f.Add(null), "launch-error.json");
+                    DesktopSessionFiles.Write(invalid, new { failed = false, code = "IOException" });
+                    File.SetLastWriteTimeUtc(invalid, f.Old);
+                    string locked = f.Add("failed"), pinned = f.Add("exited");
+                    f.Fill(65);
+                    using (File.Open(Path.Combine(locked, "launch-error.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    using (DesktopSessionFiles.PinDirectory(pinned))
+                    {
+                        Check(f.LimitBlocked(f.Inspect) && Directory.GetDirectories(f.Sessions).Length == 65, "Protected record was moved.");
+                    }
+                    f.Inspect();
+                    Check(Directory.GetDirectories(f.Sessions).Length == 63, "Released entries did not recover.");
+                }
+            });
+            test("Desktop catalog fails closed on archive collision and concurrent last-slot reservations", delegate
+            {
+                using (var f = new CatalogFixture())
+                {
+                    string folder = f.Add("exited");
+                    DesktopSessionFiles.CreatePrivate(f.Archive);
+                    DesktopSessionFiles.CreatePrivate(Path.Combine(f.Archive, Path.GetFileName(folder)));
+                    f.Fill(63);
+                    var other = new DesktopSessionClient(f.Root, f.Root, () => new List<ProcessBlocker>());
+                    var attempts = new[] { other, f.Client }.Select(c => Task.Run(() => f.LimitBlocked(() => c.ReserveSession()))).ToArray();
+                    Task.WaitAll(attempts);
+                    Check(attempts.Count(t => t.Result) == 1 && Directory.GetDirectories(f.Sessions).Length == 64 &&
+                        Directory.Exists(folder), "Reservation overwrote an archive or exceeded 64.");
+                    f.Fill(65);
+                    Check(f.LimitBlocked(f.Inspect), "Unresolved overflow bypassed the guard.");
+                }
+            });
+        }
         private static void RegisterPreviousInstallationTests(Action<string, Action> test)
         {
             string oldHost = Path.Combine(Path.GetTempPath(), "private-fixture-older-release", "DesktopRuntimeHost.exe");
@@ -1249,6 +1384,7 @@ namespace CodexAccountSwitcher
         }
         public static void Register(Action<string, Action> test)
         {
+            RegisterCatalogTests(test);
             RegisterBootstrapEncodingTests(test);
             RegisterContinuationRetirementTests(test);
             RegisterMemberGroupTests(test);
