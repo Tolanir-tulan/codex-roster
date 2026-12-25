@@ -4,8 +4,8 @@ id = "codex-secondary"
 display_name = "Codex secondary"
 provider = "codex"
 enabled = true
-max_concurrent = 1
-timeout = 600
+max_concurrent = 2
+timeout = 1800
 modes = ["read_only", "workspace_write"]
 
 [[agents]]

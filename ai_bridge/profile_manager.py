@@ -17,6 +17,13 @@ from .process_manager import BACKGROUND_CREATION_FLAGS
 
 REPO = Path(__file__).resolve().parent.parent
 ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+SECONDARY_TIMEOUT = 1800
+
+
+def _default_limits(ident, provider):
+    if ident == "codex-secondary" and provider == "codex":
+        return 2, SECONDARY_TIMEOUT
+    return 1, 600
 
 
 @dataclass(frozen=True)
@@ -366,7 +373,8 @@ def load_agents() -> dict[str, Agent]:
         profile = _profile(ident, raw_profile) if provider == "codex" or raw_profile else None
         if profile and any(a.profile_directory and _overlap(profile, a.profile_directory) for a in result.values()):
             raise ValueError(f"Overlapping profile: {ident}")
-        maximum, timeout = item.get("max_concurrent", 1), item.get("timeout", 600)
+        slots, seconds = _default_limits(ident, provider)
+        maximum, timeout = item.get("max_concurrent", slots), item.get("timeout", seconds)
         if type(maximum) is not int or maximum < 1 or type(timeout) is not int or timeout < 1:
             raise ValueError(f"Invalid limits for {ident}")
         modes = item.get("modes", ["read_only"])
@@ -487,9 +495,10 @@ def add_agent(id: str, provider: str, executable: str | None = None) -> Agent:
         raise ValueError("Agent already exists")
     _resolve_executable(provider, executable)
     display = "Claude Code" if provider == "claude" and id == "claude" else id
+    slots, seconds = _default_limits(id, provider)
     lines = ["", "[[agents]]", f"id = {json.dumps(id)}", f"display_name = {json.dumps(display)}",
-             f"provider = {json.dumps(provider)}", "enabled = true", "max_concurrent = 1",
-             "timeout = 600", 'modes = ["read_only"]']
+             f"provider = {json.dumps(provider)}", "enabled = true", f"max_concurrent = {slots}",
+             f"timeout = {seconds}", 'modes = ["read_only"]']
     if executable:
         lines.append(f"executable = {json.dumps(executable)}")
     with path.open("a", encoding="utf-8", newline="\n") as stream:

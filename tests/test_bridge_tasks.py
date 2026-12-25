@@ -80,6 +80,9 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.fail("Timed out waiting for worker state")
 
     async def test_queue_concurrency_cancel_wait_and_context(self):
+        config = self.root / "agents.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace("max_concurrent = 2", "max_concurrent = 1"),
+                          encoding="utf-8")
         (self.project / "notes.txt").write_text("context data password=topsecretvalue", encoding="utf-8")
         first = await self.submit(context_files=["notes.txt"])
         second = await self.submit()

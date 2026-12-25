@@ -1,6 +1,6 @@
 """Local task API and scheduler. Only the elected worker claims tasks."""
 import asyncio
-from collections import Counter
+from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 import hashlib
 import json
@@ -15,7 +15,7 @@ import time
 
 from . import codex_models, providers, workspace
 from .process_manager import run_process
-from .profile_manager import agent_env, config_root, load_agents, worktree_root
+from .profile_manager import SECONDARY_TIMEOUT, agent_env, config_root, load_agents, worktree_root
 from .security import private_file, redact
 from .storage import Store, TERMINAL
 
@@ -56,8 +56,34 @@ def bridge_command(*args):
 
 
 def identity(agent):
+    # Keep the original digest for workers and requests from earlier releases.
     return hashlib.sha256(repr((agent.provider, str(agent.profile_directory), agent.executable,
                                 agent.model, agent.provider_options)).encode()).hexdigest()
+
+
+def _ordered(value):
+    if isinstance(value, dict):
+        return {key: _ordered(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_ordered(item) for item in value]
+    return value
+
+
+def _execution_identity(agent, legacy, diagnostics):
+    # load_agents resolves both paths. Bind the configured CLI, never the
+    # transient launch copy, and distinguish explicit from automatic discovery.
+    options = {k: v for k, v in agent.provider_options.items() if k != "save_diagnostics"}
+    fields = (legacy, diagnostics, agent.provider, str(agent.profile_directory),
+              str(Path(agent.executable)) if agent.executable else None,
+              agent.auto_executable, agent.model, _ordered(options))
+    return hashlib.sha256(repr(fields).encode()).hexdigest()
+
+
+def _matches_agent(req, agent):
+    if "execution_identity" not in req:
+        return req.get("identity") == identity(agent)
+    return req["execution_identity"] == _execution_identity(
+        agent, req.get("identity"), req.get("save_diagnostics"))
 
 
 @contextmanager
@@ -159,7 +185,7 @@ class Manager:
                                          "status IN ('queued','running') GROUP BY status", (a.id,)))
                 last = db.execute("SELECT ended,request FROM tasks WHERE agent=? AND status='completed' "
                                   "ORDER BY ended DESC LIMIT 1", (a.id,)).fetchone()
-            if last and json.loads(last["request"]).get("identity") == identity(a):
+            if last and _matches_agent(json.loads(last["request"]), a):
                 info["last_success_at"] = last["ended"]
             return {**info, "modes": [m for m in info.get("modes", []) if m in a.modes],
                     "agent_id": a.id, "provider": a.provider, "display_name": a.display_name,
@@ -227,7 +253,9 @@ class Manager:
             except OSError:
                 raise ValueError(_DIRECTORY_ERROR) from None
         if timeout is None:
-            timeout = agent.timeout
+            secondary_codex = agent.provider == "codex" and (
+                agent.id == "codex-secondary" or route_target == "codex-secondary:gpt")
+            timeout = min(agent.timeout, SECONDARY_TIMEOUT) if secondary_codex else agent.timeout
         if type(timeout) is not int or not 1 <= timeout <= agent.timeout:
             raise ValueError("Timeout must be within the configured execution limit")
         paths = [] if context_files is None else context_files
@@ -244,7 +272,7 @@ class Manager:
             routed_profile = old.get("routed_profile")
             route_target = old.get("route_target")
             if (execution_mode != "read_only" or old["execution_mode"] != execution_mode or
-                    old["working_directory"] != str(p) or old["identity"] != identity(agent)):
+                    old["working_directory"] != str(p) or not _matches_agent(old, agent)):
                 raise ValueError("Resume requires the original read-only workspace and unchanged agent profile")
         selection = {}
         secondary = (route_target == "codex-secondary:gpt" or
@@ -268,6 +296,8 @@ class Manager:
                        execution_mode=execution_mode, session_id=session_id, timeout=timeout,
                        context_files=paths, identity=identity(agent), routed_model=routed_model,
                        routed_profile=routed_profile, route_target=route_target, **selection)
+        request["save_diagnostics"] = agent.provider_options.get("save_diagnostics") is True
+        request["execution_identity"] = _execution_identity(agent, request["identity"], request["save_diagnostics"])
         ident = self.store.add(request)
         try:
             await ensure_worker(self.root)
@@ -348,7 +378,7 @@ async def execute(store, root, ident, req):
     phase = "configuration"
     try:
         agent = load_agents()[req["agent_id"]]
-        if req["identity"] != identity(agent):
+        if not _matches_agent(req, agent):
             raise ValueError("Agent configuration changed after submission")
         if req.get("routed_model"):
             model = req["routed_model"]
@@ -436,9 +466,12 @@ async def execute(store, root, ident, req):
         if is_codex:
             offset = await asyncio.to_thread(providers.codex.resume_offset, agent.profile_directory, req["session_id"])
             started = time.time()
-        out, err, code, state = await run_process(argv, cwd, env, stdin, req["timeout"], cancelled, progress)
+        # A lower current limit applies immediately. Never extend an existing request.
+        timeout = min(req["timeout"], agent.timeout)
+        out, err, code, state = await run_process(argv, cwd, env, stdin, timeout, cancelled, progress)
         result["exit_code"] = code
-        if agent.provider_options.get("save_diagnostics") is True:
+        # Logging must be allowed both at submission and at execution.
+        if req.get("save_diagnostics", True) is True and agent.provider_options.get("save_diagnostics") is True:
             logs = root / "diagnostics"
             logs.mkdir(mode=0o700, exist_ok=True)
             dest = logs / (ident + ".json")
@@ -516,6 +549,64 @@ async def _wait_for_work(store, closed):
                 return
 
 
+def _priority(req, running, last):
+    # Spread work across projects, even with a single slot. Use the requested
+    # deadline as a hint for short reads, never to preempt a running job.
+    project = req["working_directory"]
+    read = req.get("execution_mode") == "read_only"
+    short_read = read and req.get("timeout", math.inf) <= 300
+    return project in running, not short_read, project == last, not read
+
+
+def _dispatch(store, root, agents, pending, active, last_project, fifo_due):
+    running = defaultdict(list)
+    sessions = set()
+    for _, aid, project, session in active.values():
+        running[aid].append(project)
+        if session:
+            sessions.add((aid, session))
+
+    # Only the oldest queued turn of each session may compete for a slot.
+    queues = defaultdict(list)
+    for row in pending:
+        aid = row["agent"]
+        if len(running[aid]) >= getattr(agents.get(aid), "max_concurrent", 1):
+            continue
+        req = json.loads(row["request"])
+        session = req.get("session_id")
+        if session:
+            if (aid, session) in sessions:
+                continue
+            sessions.add((aid, session))
+        queues[aid].append((row["id"], req))
+
+    for aid, queue in queues.items():
+        agent = agents.get(aid)
+        limit = getattr(agent, "max_concurrent", 1)
+        while queue and len(running[aid]) < limit:
+            # After any leapfrog, reserve the next slot for the oldest
+            # eligible job. Keep this debt across worker polling cycles.
+            index = 0
+            # When starting a batch, take the oldest first so a fast read
+            # from its project cannot also consume the fair slot.
+            batch_start = not running[aid] and limit > 1
+            if agent and agent.provider == "codex" and aid not in fifo_due and not batch_start:
+                index = min(range(len(queue)),
+                            key=lambda i: _priority(queue[i][1], running[aid], last_project.get(aid)))
+            ident, req = queue.pop(index)
+            if not store.claim(ident):
+                continue
+            if index:
+                fifo_due.add(aid)
+            else:
+                fifo_due.discard(aid)
+            project = req["working_directory"]
+            last_project[aid] = project
+            running[aid].append(project)
+            task = asyncio.create_task(execute(store, root, ident, req))
+            active[ident] = (task, aid, project, req.get("session_id"))
+
+
 async def worker(idle_seconds=90, *, roster_parent=None):
     closed = _watch_roster(roster_parent) if roster_parent is not None else None
     manager = Manager()
@@ -525,8 +616,9 @@ async def worker(idle_seconds=90, *, roster_parent=None):
             return
         store.interrupt()
         active, idle = {}, time.monotonic()
+        last_project, fifo_due = {}, set()
         while True:
-            for ident, (task, _, _) in list(active.items()):
+            for ident, (task, *_) in list(active.items()):
                 if task.done():
                     await task
                     del active[ident]
@@ -543,8 +635,6 @@ async def worker(idle_seconds=90, *, roster_parent=None):
             else:
                 idle = time.monotonic()
             if pending:
-                counts = Counter(a for _, a, _ in active.values())
-                sessions = {(a, s) for _, a, s in active.values() if s}
                 try:
                     agents = load_agents()
                 except (OSError, ValueError) as exc:
@@ -552,17 +642,7 @@ async def worker(idle_seconds=90, *, roster_parent=None):
                         if store.claim(row["id"]):
                             store.finish(row["id"], "failed", {"error": {"kind": "configuration", "message": str(exc)}})
                     continue
-                for row in pending:
-                    ident, aid = row["id"], row["agent"]
-                    req = json.loads(row["request"])
-                    session = req.get("session_id")
-                    if counts[aid] >= getattr(agents.get(aid), "max_concurrent", 1) or (aid, session) in sessions:
-                        continue
-                    if store.claim(ident):
-                        active[ident] = (asyncio.create_task(execute(store, manager.root, ident, req)), aid, session)
-                        counts[aid] += 1
-                        if session:
-                            sessions.add((aid, session))
+                _dispatch(store, manager.root, agents, pending, active, last_project, fifo_due)
             await asyncio.sleep(.15)
     # Cover a submission racing with idle exit. A later submission starts its own worker.
     if store.pending():
