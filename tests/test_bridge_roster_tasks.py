@@ -87,3 +87,10 @@ class RosterTasksTests(unittest.TestCase):
         self.store.claim(ident)
         self.store.finish(ident, "failed", {"error": {"kind": "private-code", "message": "private-message"}})
         self.assertIn("失敗", self.read()[ident]["error_summary"])
+
+    def test_unresolved_codex_shows_a_safe_reason(self):
+        ident = self.add("codex")
+        self.store.claim(ident)
+        self.store.finish(ident, "failed", dict(error={"kind": "configuration", "field": "codex_executable",
+                                                       "message": "private-path"}))
+        self.assertIn("codex.exe", self.read()[ident]["error_summary"])

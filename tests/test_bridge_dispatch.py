@@ -93,7 +93,8 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             store.finish(ident, "completed", {})
 
         with patch.object(tasks, "Manager", return_value=self.manager), \
-                patch.object(tasks, "execute", execute), patch.object(tasks, "ensure_worker", side_effect=AssertionError):
+                patch.object(tasks, "execute", execute), patch.object(tasks, "ensure_worker", side_effect=AssertionError), \
+                patch.object(profiles, "find_executable", side_effect=AssertionError):
             async with asyncio.timeout(5):
                 async with asyncio.TaskGroup() as group:
                     group.create_task(tasks.worker(idle_seconds=0))
@@ -148,6 +149,24 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         for change in (dict(model="different"), dict(executable="other.exe"), dict(auto_executable=False),
                        dict(profile_directory=self.root), dict(provider="claude"), dict(provider_options={})):
             self.assertFalse(tasks._matches_agent(req, replace(agent, **change)))
+
+    async def test_codex_resolution_retry_still_requires_the_submitted_identity(self):
+        missing = replace(self.agent, executable=None)
+        with patch.object(providers, "inspect_agent") as inspect, patch.object(tasks, "run_process") as run:
+            for change in (dict(executable="other.exe"), dict(auto_executable=False),
+                           dict(profile_directory=self.root), dict(model="different"),
+                           dict(provider_options={"changed": True}), dict(provider="claude")):
+                with self.subTest(change=change):
+                    ident, req = await self.submit()
+                    self.assertTrue(self.store.claim(ident))
+                    changed = replace(self.agent, **change)
+                    attempts = [{self.aid: missing}, {self.aid: changed}, AssertionError("Unexpected retry")]
+                    with patch.object(tasks, "load_agents", side_effect=attempts) as load:
+                        await tasks.execute(self.store, self.root, ident, req)
+                    self.assertEqual(load.call_count, 2)
+                    self.assertIn("Agent configuration changed", self.store.row(ident)["result"])
+            inspect.assert_not_awaited()
+            run.assert_not_awaited()
 
     async def test_execution_rechecks_limit_account_and_diagnostic_consent(self):
         ident, req = await self.submit(routed_profile="original")

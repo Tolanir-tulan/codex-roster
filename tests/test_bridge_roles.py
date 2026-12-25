@@ -47,7 +47,8 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         self.project = base / "repo"
         self.project.mkdir()
         self.enterContext(patch.dict(os.environ, AI_BRIDGE_HOME=str(base / "private"), CODEX_HOME=str(base / "desktop")))
-        self.enterContext(patch.object(profile_manager, "find_executable", return_value=None))
+        self.find = self.enterContext(patch.object(profile_manager, "find_executable",
+                                                  return_value=str(base / "fake.exe")))
         profile_manager.init_config()
         self.other = profile_manager.load_agents()["codex-secondary"].profile_directory
         self.a, self.b = fixture(base / "desktop", "a"), fixture(self.other, "b")
@@ -207,8 +208,11 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
             return [], None
 
         manager.store.claim(ident)
+        # The budget check and default routing rules only need profile metadata.
+        self.find.reset_mock()
         with patch.object(codex_quota, "codex_quota_with_sample", reenable):
             await task_manager.execute(manager.store, manager.root, ident, json.loads(manager.store.row(ident)["request"]))
+        self.find.assert_called_once()
         run.assert_not_awaited()
         row = manager.store.row(ident)
         self.assertEqual(row["status"], "failed")
@@ -289,6 +293,7 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         task = await m.route_task("gpt", prompt="test", working_directory=str(self.project))
         ident = task["task_id"]
         fixture(self.other, "replacement")
+        self.find.side_effect = [None, self.find.return_value, AssertionError("Unexpected CLI probe")]
         m.store.claim(ident)
         await task_manager.execute(m.store, m.root, ident, json.loads(m.store.row(ident)["request"]))
         run.assert_not_awaited()

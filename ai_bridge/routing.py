@@ -43,7 +43,7 @@ def read_settings():
         with path.open("rb") as file:
             return json.loads(file.read(65537))
     except FileNotFoundError:
-        agents = load_agents()
+        agents = load_agents(resolve_for=())
         secondary = agents.get("codex-secondary")
         rules = []
         if secondary and secondary.enabled and secondary.provider == "codex":
@@ -278,7 +278,7 @@ def budget_action(command, request):
 async def check_worker_budget(agent, *, refresh):
     if agent.provider != "codex":
         return
-    ids = roles.signed_in(load_agents())
+    ids = roles.signed_in(load_agents(resolve_for=()))
     ident = ids.get(agent.id)
     if not ident:
         return

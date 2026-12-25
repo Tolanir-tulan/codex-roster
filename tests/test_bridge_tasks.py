@@ -23,6 +23,7 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.env = patch.dict(os.environ, {"AI_BRIDGE_HOME": str(self.root)}, clear=False)
         self.env.start()
         self.addCleanup(self.env.stop)
+        self.enterContext(patch.object(profile_manager, "find_executable", return_value=str(base / "fake.exe")))
         profile_manager.init_config()
         self.manager = task_manager.Manager()
         self.select = self.enterContext(patch.object(task_manager.codex_models, "resolve_selection",

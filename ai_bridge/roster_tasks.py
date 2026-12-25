@@ -46,6 +46,8 @@ def _task(store, row, providers):
         summary = _ERRORS.get(error.get("kind"), "任務執行失敗，請檢查代理設定後重試。")
         if error.get("field") == "working_directory":
             summary = "無法存取工作目錄，請確認路徑與讀取權限。"
+        elif error.get("field") == "codex_executable":
+            summary = "找不到 codex.exe 或無法驗證其安全性，已停止派送。"
     elif status in ("timed_out", "interrupted"):
         summary = _ERRORS[status]
     # Project only known metadata. In particular, error.message can include CLI output.

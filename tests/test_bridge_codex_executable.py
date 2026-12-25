@@ -113,13 +113,89 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
                               (0, PUBLISHER.replace(b'O="OpenAI', b'O="Other')), (0, b"extra\n" + PUBLISHER)]:
             with self.subTest(code=code, subject=subject):
                 profiles._signed_codex.cache_clear()
+                self.run.reset_mock()
                 self.signature = subprocess.CompletedProcess([], code, stdout=subject)
                 self.assertIsNone(profiles._resolve_executable("codex"))
+                self.assertEqual(self.run.call_count, 2)  # One signature probe and one package probe.
                 self.assertIsNone(profiles.find_executable("codex", str(self.copy)))
         for error in (OSError(), subprocess.TimeoutExpired("powershell", 15)):
             profiles._signed_codex.cache_clear()
             self.run.side_effect = error
             self.assertIsNone(profiles._resolve_executable("codex"))
+
+    def test_only_successful_signature_probes_are_cached(self):
+        for failure in (subprocess.TimeoutExpired("powershell", 15), OSError(),
+                        subprocess.CompletedProcess([], 1, stdout=PUBLISHER),
+                        subprocess.CompletedProcess([], 0, stdout=b"wrong publisher")):
+            with self.subTest(failure=failure):
+                profiles._signed_codex.cache_clear()
+                self.run.reset_mock()
+                self.run.side_effect = [failure, self.signature]
+                self.assertIsNone(profiles.find_executable("codex", str(self.copy)))
+                for _ in range(2):
+                    self.assertEqual(profiles.find_executable("codex", str(self.copy)), str(self.copy))
+                self.assertEqual(self.run.call_count, 2)
+
+    async def test_worker_rechecks_explicit_build_once_without_falling_back(self):
+        self.config.write_text(self.config.read_text() + f"executable='{self.copy}'")
+        submitted = profiles.load_agents()[self.agent.id]
+        # Neither the scheduler nor profile and budget checks need to probe a peer's executable.
+        with self.config.open("a") as config:
+            config.write(f"\n[[agents]]\nid='peer'\nprovider='codex'\nexecutable='{self.newer_build()}'")
+        digest = task_manager.identity(submitted)
+        req = dict(identity=digest, agent_id=submitted.id, save_diagnostics=False,
+                   execution_identity=task_manager._execution_identity(submitted, digest, False),
+                   execution_mode="read_only", session_id=None, working_directory=str(self.root),
+                   context_files=[], prompt="test", timeout=10)
+        store = Mock()
+        store.row.return_value = {"cancel": False}
+        info = dict(available=True, modes=["read_only"], authentication="authenticated")
+        output = '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n{"type":"turn.completed"}'
+        with patch.object(providers, "inspect_agent", return_value=info) as inspect, \
+                patch.object(task_manager, "worktree_root"), patch("ai_bridge.roles.signed_in", return_value={}), \
+                patch.object(task_manager.workspace, "prepare", return_value={"cwd": self.root}), \
+                patch.object(task_manager, "run_process", return_value=(output, "", 0, "completed")) as run:
+            for recover in (False, True):
+                # Simulate a separate worker cache and a timeout with a usable package also installed.
+                profiles._signed_codex.cache_clear()
+                self.run.reset_mock()
+                self.run.side_effect = [subprocess.TimeoutExpired("powershell", 15),
+                                        self.signature if recover else OSError("private"),
+                                        AssertionError("Unexpected probe")]
+                await task_manager.execute(store, self.root, "job", req)
+                self.assertEqual([call.kwargs["env"]["BRIDGE_CODEX_EXE"] for call in self.run.call_args_list],
+                                 [str(self.copy)] * 2)
+                _, state, result = store.finish.call_args.args
+                if not recover:
+                    self.assertEqual(state, "failed")
+                    self.assertEqual(result["error"]["field"], "codex_executable")
+                    self.assertIn("locate or verify codex.exe", result["error"]["message"])
+                    self.assertNotIn("private", str(result))
+                    inspect.assert_not_awaited()
+                    run.assert_not_awaited()
+                else:
+                    self.assertEqual(state, "completed", result)
+                    inspect.assert_awaited_once_with(submitted)
+                    run.assert_awaited_once()
+                    self.assertEqual(run.await_args.args[0][:2], [str(self.copy), "exec"])
+
+    async def test_worker_retries_cached_automatic_miss_for_legacy_request(self):
+        self.package.unlink()
+        submitted = profiles.load_agents()[self.agent.id]
+        req = dict(identity=task_manager.identity(submitted), agent_id=submitted.id,
+                   execution_mode="read_only", session_id=None)
+        profiles._find_default.cache_clear()
+        profiles._signed_codex.cache_clear()
+        self.signature = subprocess.CompletedProcess([], 1, stdout=b"")
+        self.assertIsNone(profiles.find_executable("codex"))
+        self.signature = subprocess.CompletedProcess([], 0, stdout=PUBLISHER)
+        store = Mock()
+        store.row.return_value = {"cancel": True}
+        info = dict(available=True, modes=["read_only"], authentication="authenticated")
+        with patch.object(providers, "inspect_agent", return_value=info) as inspect:
+            await task_manager.execute(store, self.root, "job", req)
+        inspect.assert_awaited_once_with(submitted)
+        store.finish.assert_called_once_with("job", "cancelled", {})
 
     def test_replacement_with_restored_mtime_is_rechecked_before_launch(self):
         self.package.unlink()

@@ -377,7 +377,16 @@ async def execute(store, root, ident, req):
     result, state, ws = {}, "failed", None
     phase = "configuration"
     try:
-        agent = load_agents()[req["agent_id"]]
+        aid = req["agent_id"]
+        agent = (await asyncio.to_thread(load_agents, resolve_for=(aid,)))[aid]
+        if agent.provider == "codex" and agent.executable is None:
+            # Retry discovery once before any provider work. Recheck the full submission below.
+            await asyncio.sleep(.15)
+            agent = (await asyncio.to_thread(load_agents, resolve_for=(aid,), refresh_codex=True))[aid]
+            if agent.provider == "codex" and agent.executable is None:
+                result["error"] = {"kind": "configuration", "field": "codex_executable",
+                                   "message": "Cannot locate or verify codex.exe at execution time"}
+                return
         if not _matches_agent(req, agent):
             raise ValueError("Agent configuration changed after submission")
         if req.get("routed_model"):
@@ -636,7 +645,8 @@ async def worker(idle_seconds=90, *, roster_parent=None):
                 idle = time.monotonic()
             if pending:
                 try:
-                    agents = load_agents()
+                    # Polling only needs scheduling settings, never CLI or signature probes.
+                    agents = load_agents(resolve_for=())
                 except (OSError, ValueError) as exc:
                     for row in pending:
                         if store.claim(row["id"]):

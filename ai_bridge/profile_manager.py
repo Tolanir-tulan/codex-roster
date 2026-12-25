@@ -18,6 +18,7 @@ from .process_manager import BACKGROUND_CREATION_FLAGS
 REPO = Path(__file__).resolve().parent.parent
 ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 SECONDARY_TIMEOUT = 1800
+_TOOLS = {"codex": "codex", "gemini": "gemini", "antigravity": "agy", "claude": "claude"}
 
 
 def _default_limits(ident, provider):
@@ -117,23 +118,26 @@ def _signed_codex(path, identity, window):
     if ($s.Status -ne 'Valid') { exit 1 }
     $s.SignerCertificate.Subject
     """
-    try:
-        ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        result = subprocess.run(
-            [ps, "-NoProfile", "-NonInteractive", "-Command", script],
-            env={**os.environ, "BRIDGE_CODEX_EXE": str(path), "PSModulePath": str(ps.parent / "Modules")},
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            creationflags=BACKGROUND_CREATION_FLAGS, timeout=15, check=False)
-        return result.returncode == 0 and re.fullmatch(
-            rb'CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC"(?:, .*)?', result.stdout.strip()) is not None
-    except (KeyError, OSError, subprocess.TimeoutExpired):
-        return False
+    ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run(
+        [ps, "-NoProfile", "-NonInteractive", "-Command", script],
+        env={**os.environ, "BRIDGE_CODEX_EXE": str(path), "PSModulePath": str(ps.parent / "Modules")},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        creationflags=BACKGROUND_CREATION_FLAGS, timeout=15, check=False)
+    # lru_cache skips exceptions, so only a verified signature survives this call.
+    if result.returncode != 0 or not re.fullmatch(
+            rb'CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC"(?:, .*)?', result.stdout.strip()):
+        raise ValueError("Unverified Codex CLI")
+    return True
 
 
 def _trusted_codex(path: Path) -> bool:
     identity = _codex_identity(path)
-    return (identity is not None and _signed_codex(path, identity, int(time.monotonic() // 300))
-            and identity == _codex_identity(path))
+    try:
+        return (identity is not None and _signed_codex(path, identity, int(time.monotonic() // 300))
+                and identity == _codex_identity(path))
+    except (KeyError, OSError, subprocess.TimeoutExpired, ValueError):
+        return False
 
 
 def _same_contents(package: Path, candidate: Path) -> bool:
@@ -255,10 +259,11 @@ def native_tool(name: str) -> str | None:
 
 
 def _resolve_executable(provider: str, explicit: str | None = None, *, builds=None) -> str | None:
-    name = {"codex": "codex", "gemini": "gemini", "antigravity": "agy", "claude": "claude"}.get(provider)
+    name = _TOOLS.get(provider)
     if not name:
         raise ValueError(f"Unsupported provider: {provider}")
     candidates: list[Path] = []
+    rejected_builds = set()
     if explicit:
         path = Path(explicit).expanduser()
         if path.is_absolute():
@@ -278,6 +283,7 @@ def _resolve_executable(provider: str, explicit: str | None = None, *, builds=No
                 for path, _ in _codex_builds() if builds is None else builds:
                     if _trusted_codex(path):
                         return str(path.resolve())
+                    rejected_builds.add(path)
                 try:
                     ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
                     process = subprocess.run(
@@ -294,7 +300,8 @@ def _resolve_executable(provider: str, explicit: str | None = None, *, builds=No
             if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
                 candidates.append(Path(os.environ["LOCALAPPDATA"]) / "Microsoft/WinGet/Links/claude.exe")
         found = native_tool(name)
-        if found:
+        # A managed build can also be on PATH. Probe it at most once per discovery.
+        if found and Path(found) not in rejected_builds:
             candidates.append(Path(found))
         if provider == "gemini" and os.environ.get("APPDATA"):
             candidates.append(Path(os.environ["APPDATA"]) / "npm/node_modules/@google/gemini-cli/dist/index.js")
@@ -314,8 +321,8 @@ def _resolve_executable(provider: str, explicit: str | None = None, *, builds=No
     return None
 
 
-def find_executable(provider: str, explicit: str | None = None) -> str | None:
-    if explicit:
+def find_executable(provider: str, explicit: str | None = None, *, refresh: bool = False) -> str | None:
+    if explicit or refresh:
         return _resolve_executable(provider, explicit)
     # Include the live builds even for cached misses and still-present old versions.
     builds = _codex_builds() if provider == "codex" and os.name == "nt" else ()
@@ -357,7 +364,8 @@ def _profile(id: str, raw: str | None = None) -> Path:
     return path
 
 
-def load_agents() -> dict[str, Agent]:
+def load_agents(*, resolve_for: tuple[str, ...] | None = None, refresh_codex: bool = False) -> dict[str, Agent]:
+    """Validate all profiles, optionally limiting CLI discovery to the specified agents."""
     path = config_root() / "agents.toml"
     with path.open("rb") as stream:
         data = tomllib.load(stream)
@@ -367,6 +375,8 @@ def load_agents() -> dict[str, Agent]:
         if not isinstance(ident, str) or not ID.fullmatch(ident) or ident in result:
             raise ValueError(f"Invalid or duplicate agent id: {ident!r}")
         provider = item.get("provider", "")
+        if not isinstance(provider, str) or provider not in _TOOLS:
+            raise ValueError(f"Unsupported provider: {provider}")
         raw_profile = item.get("profile_directory")
         if raw_profile is not None and not isinstance(raw_profile, str):
             raise ValueError(f"Invalid profile_directory for {ident}")
@@ -389,8 +399,11 @@ def load_agents() -> dict[str, Agent]:
                 or (item.get("executable") is not None and not isinstance(item["executable"], str))
                 or (raw_profile is not None and not isinstance(raw_profile, str))):
             raise ValueError(f"Invalid agent fields for {ident}")
-        result[ident] = Agent(ident, item.get("display_name", ident), provider,
-                              find_executable(provider, item.get("executable")), profile,
+        executable = None
+        if resolve_for is None or ident in resolve_for:
+            executable = find_executable(provider, item.get("executable"),
+                                         refresh=refresh_codex and provider == "codex")
+        result[ident] = Agent(ident, item.get("display_name", ident), provider, executable, profile,
                               item.get("model"), item.get("enabled", True), maximum, timeout,
                               tuple(modes), options, auto_executable=not item.get("executable"))
     return result
@@ -403,7 +416,7 @@ def _prepare(agent: Agent) -> Path:
     # Recheck configured peers when executing, not just during initial loading.
     agents_file = config_root() / "agents.toml"
     if agents_file.exists():
-        peers = load_agents()
+        peers = load_agents(resolve_for=())
         if agent.id in peers and peers[agent.id].profile_directory != profile:
             raise ValueError("Agent profile changed")
         if any(a.id != agent.id and a.profile_directory and _overlap(profile, a.profile_directory) for a in peers.values()):
