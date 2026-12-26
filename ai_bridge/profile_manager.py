@@ -1,6 +1,7 @@
 """Private, explicit profiles for subscription-backed command-line agents."""
 from __future__ import annotations
 
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import threading
 import tomllib
 from functools import lru_cache
 import time
@@ -18,6 +20,9 @@ from .process_manager import BACKGROUND_CREATION_FLAGS
 REPO = Path(__file__).resolve().parent.parent
 ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 SECONDARY_TIMEOUT = 1800
+_SIGNATURE_TIMEOUT = 60
+_signature_lock = threading.Lock()
+_signature_probes: dict[tuple, Future[bool]] = {}
 _TOOLS = {"codex": "codex", "gemini": "gemini", "antigravity": "agy", "claude": "claude"}
 
 
@@ -123,7 +128,7 @@ def _signed_codex(path, identity, window):
         [ps, "-NoProfile", "-NonInteractive", "-Command", script],
         env={**os.environ, "BRIDGE_CODEX_EXE": str(path), "PSModulePath": str(ps.parent / "Modules")},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        creationflags=BACKGROUND_CREATION_FLAGS, timeout=15, check=False)
+        creationflags=BACKGROUND_CREATION_FLAGS, timeout=_SIGNATURE_TIMEOUT, check=False)
     # lru_cache skips exceptions, so only a verified signature survives this call.
     if result.returncode != 0 or not re.fullmatch(
             rb'CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC"(?:, .*)?', result.stdout.strip()):
@@ -131,10 +136,30 @@ def _signed_codex(path, identity, window):
     return True
 
 
+def _verify_codex_once(path, identity):
+    # Concurrent lru_cache misses would launch one PowerShell process per worker slot.
+    key = (path, identity, int(time.monotonic() // 300))
+    with _signature_lock:
+        probe = _signature_probes.get(key)
+        owner = probe is None
+        if owner:
+            probe = _signature_probes[key] = Future()
+    if not owner:
+        return probe.result(timeout=_SIGNATURE_TIMEOUT + 5)
+    verified = False
+    try:
+        verified = _signed_codex(*key)
+    finally:
+        with _signature_lock:
+            del _signature_probes[key]
+        probe.set_result(verified)
+    return verified
+
+
 def _trusted_codex(path: Path) -> bool:
     identity = _codex_identity(path)
     try:
-        return (identity is not None and _signed_codex(path, identity, int(time.monotonic() // 300))
+        return (identity is not None and _verify_codex_once(path, identity)
                 and identity == _codex_identity(path))
     except (KeyError, OSError, subprocess.TimeoutExpired, ValueError):
         return False

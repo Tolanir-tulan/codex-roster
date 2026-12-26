@@ -1,4 +1,5 @@
 """Offline Windows package and CLI copies. Never execute a fixture."""
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -174,6 +176,47 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
             profiles._signed_codex.cache_clear()
             self.run.side_effect = error
             self.assertIsNone(profiles._resolve_executable("codex"))
+
+    def test_concurrent_cold_signature_probes_share_one_result_and_retry_failures(self):
+        for success in (True, False):
+            with self.subTest(success=success):
+                profiles._signed_codex.cache_clear()
+                self.run.reset_mock()
+                arrived = threading.Barrier(4, timeout=10)
+
+                class SharedProbe(Future):
+                    def result(self, timeout=None):
+                        arrived.wait()
+                        return super().result(timeout)
+
+                def slow_verification(*args, **kwargs):
+                    self.assertGreaterEqual(kwargs["timeout"], 30)
+                    self.assertLessEqual(kwargs["timeout"], 90)
+                    arrived.wait()
+                    if not success:
+                        raise subprocess.TimeoutExpired("powershell", kwargs["timeout"])
+                    return self.signature
+
+                self.run.side_effect = slow_verification
+                with patch.object(profiles, "Future", SharedProbe), ThreadPoolExecutor(4) as pool:
+                    outcomes = list(pool.map(profiles._trusted_codex, [self.copy] * 4))
+                self.assertEqual(outcomes, [success] * 4)
+                self.run.assert_called_once()
+                self.assertFalse(profiles._signature_probes)
+                self.run.side_effect = self.windows_probe
+                self.assertTrue(profiles._trusted_codex(self.copy))
+                self.assertEqual(self.run.call_count, 1 if success else 2)
+
+    def test_changed_file_is_rejected_even_after_a_successful_probe(self):
+        def changed(*args, **kwargs):
+            self.copy.write_bytes(b"changed during signature verification")
+            return self.signature
+
+        self.run.side_effect = changed
+        self.assertFalse(profiles._trusted_codex(self.copy))
+        self.run.side_effect = self.windows_probe
+        self.assertTrue(profiles._trusted_codex(self.copy))
+        self.assertEqual(self.run.call_count, 2)
 
     def test_only_successful_signature_probes_are_cached(self):
         for failure in (subprocess.TimeoutExpired("powershell", 15), OSError(),
