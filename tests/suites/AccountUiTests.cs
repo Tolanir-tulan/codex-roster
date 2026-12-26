@@ -28,6 +28,13 @@ namespace CodexAccountSwitcher
         {
             return (T)typeof(MainView).GetField(name, PrivateInstance).GetValue(view);
         }
+        private static MainView RoutingStartupView()
+        {
+            var view = new MainView(true);
+            // Demo construction already loaded routing. Simulate startup without a cached response.
+            typeof(MainView).GetField("routingData", PrivateInstance).SetValue(view, null);
+            return view;
+        }
         private static void Toggle(CheckBox box)
         {
             Check(box.IsEnabled);
@@ -241,6 +248,92 @@ namespace CodexAccountSwitcher
                     Check(rules.Count == 2);
                     Click(view, "AccountsNav");
                     Check(((Grid)view.Window.FindName("RoutingSection")).Visibility == Visibility.Visible);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Startup retries only the missing routing read and enables save on recovery", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    int reads = 0, budgets = 0;
+                    var success = view.RoutingRead;
+                    var delay = new TaskCompletionSource<bool>();
+                    view.RoutingRead = token => ++reads == 1 ? Task.FromResult<string>(null) : success(token);
+                    view.RoutingRetryDelay = token => delay.Task;
+                    view.BudgetRequest = (command, input, token) => {
+                        budgets++;
+                        return Task.FromResult(Json.Encode(new { Ok = true, Enabled = true, Error = "" }));
+                    };
+                    view.ShowQuotaPage(startup: true);
+                    var status = Field<TextBlock>(view, "routingStatus");
+                    var models = Field<CodexModelResponse>(view, "codexOptions");
+                    Check(reads == 1 && status.Text.Contains("重試") && !Button(view, "RoutingSave").IsEnabled);
+                    Check(Field<CheckBox>(view, "budgetLimit").IsEnabled);
+                    delay.SetResult(true);
+                    view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(reads == 2 && budgets == 1 && Field<CodexModelResponse>(view, "codexOptions") == models);
+                    Check(Button(view, "RoutingSave").IsEnabled && !status.Text.Contains("重試"));
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Startup caps unusable routing replies at two and manual refresh stays single-shot", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    int reads = 0, delays = 0;
+                    var success = view.RoutingRead;
+                    view.RoutingRead = token => Task.FromResult(++reads == 1 ? "{" : "{}");
+                    view.RoutingRetryDelay = token => Task.FromResult(++delays);
+                    view.ShowQuotaPage(startup: true);
+                    Check(reads == 2 && delays == 1 && !Button(view, "RoutingSave").IsEnabled);
+                    Check(Field<TextBlock>(view, "routingStatus").Text.Contains("重新整理"));
+                    Click(view, "RoutingRefresh");
+                    Check(reads == 3 && delays == 1 && !Button(view, "RoutingSave").IsEnabled);
+                    Check(Field<TextBlock>(view, "routingStatus").Text.Contains("確認 AI Bridge 已安裝"));
+                    view.RoutingRead = success;
+                    Click(view, "RoutingRefresh");
+                    Check(Button(view, "RoutingSave").IsEnabled);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Startup preserves an explicit routing error without retrying", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    int reads = 0;
+                    view.RoutingRead = token => { reads++; return Task.FromResult(Json.Encode(new { Error = "設定無效" })); };
+                    view.ShowQuotaPage(startup: true);
+                    Check(reads == 1 && Field<TextBlock>(view, "routingStatus").Text == "設定無效");
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Closing during the startup routing delay cancels the retry", delegate
+            {
+                var view = RoutingStartupView();
+                int reads = 0;
+                var delay = new TaskCompletionSource<bool>();
+                CancellationToken lifetime = CancellationToken.None;
+                view.RoutingRead = token => { reads++; return Task.FromResult<string>(null); };
+                view.RoutingRetryDelay = token => { lifetime = token; return delay.Task; };
+                view.ShowQuotaPage(startup: true);
+                view.Window.Close();
+                delay.SetResult(true);
+                view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                Check(lifetime.IsCancellationRequested && reads == 1 && !Field<bool>(view, "routingBusy"));
+            });
+            test("A newer refresh during the startup routing delay replaces the retry", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    int reads = 0, delays = 0;
+                    view.RoutingRead = token => { reads++; return Task.FromResult<string>(null); };
+                    view.RoutingRetryDelay = token => { view.ShowQuotaPage(); return Task.FromResult(++delays); };
+                    view.ShowQuotaPage(startup: true);
+                    Check(reads == 2 && delays == 1 && !Field<bool>(view, "routingRefreshPending"));
                 }
                 finally { view.Window.Close(); }
             });

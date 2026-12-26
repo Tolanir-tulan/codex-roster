@@ -304,7 +304,7 @@ namespace CodexAccountSwitcher
             else Window.Loaded += async delegate
             {
                 Guard(delegate { desktop = Installation.DesktopExe(); vault = new Vault(storage); CreateAutomatic(); runtimes.Desktop.InitializeControlPreference(); Refresh(); });
-                ShowQuotaPage();
+                ShowQuotaPage(startup: true);
                 await RefreshContinuationCompatibility();
                 if (continuation != null) await continuation.RecoverPendingAsync();
                 if (continuation != null && continuation.WaitingForQuotaSourceId != null &&

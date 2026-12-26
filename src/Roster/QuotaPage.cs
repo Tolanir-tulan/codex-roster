@@ -205,11 +205,11 @@ namespace CodexAccountSwitcher
             if (String.IsNullOrEmpty(result)) status.Text += " 操作未完成，請確認代理設定與 CLI。";
         }
 
-        internal async void ShowQuotaPage()
+        internal async void ShowQuotaPage(bool startup = false)
         {
             Element<ScrollViewer>("AccountsScroll").ScrollToTop();
             if (!demo) { savedTimer.Start(); quotaTimer.Start(); }
-            if (routingData == null) RefreshRouting();
+            if (routingData == null) RefreshRouting(startup);
             await UpdateQuotaPage(false);
         }
 

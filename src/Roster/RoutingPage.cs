@@ -147,6 +147,8 @@ namespace CodexAccountSwitcher
         private readonly Dictionary<RoutingRule, TextBox> percentBoxes = new Dictionary<RoutingRule, TextBox>();
         private Button routingSave, routingAdd, addClaude, loginClaude;
         private bool routingBusy, routingDirty, routingRefreshPending;
+        internal Func<CancellationToken, Task<string>> RoutingRead { get; set; }
+        internal Func<CancellationToken, Task> RoutingRetryDelay { get; set; }
         private const string AutoModel = "automatic";
         private ComboBox codexModel, codexEffort;
         private TextBlock codexModelNote;
@@ -226,6 +228,9 @@ namespace CodexAccountSwitcher
 
         private void InitializeRoutingPage()
         {
+            RoutingRead = token => demo ? Task.FromResult(Json.Encode(DemoRouting())) :
+                BridgeQuotaReader.RoutingAsync("routing", null, token);
+            RoutingRetryDelay = token => Task.Delay(1000, token);
             InitializeBridgeTasks();
             Click("ProfileRolesButton", delegate { ScrollToSection(Element<Grid>("RoutingSection")); });
             routingStatus = Element<TextBlock>("RoutingStatus");
@@ -768,11 +773,11 @@ namespace CodexAccountSwitcher
             scroll.ScrollToVerticalOffset(section.TranslatePoint(new Point(), (UIElement)scroll.Content).Y);
         }
 
-        private async void RefreshRouting()
+        private async void RefreshRouting(bool startup = false)
         {
             if (routingBusy) { routingRefreshPending = true; return; }
             RefreshBridgeTasks();
-            await Task.WhenAll(UpdateBudgetLimit(), LoadRouting(routingData != null));
+            await Task.WhenAll(UpdateBudgetLimit(), LoadRouting(routingData != null, startup));
         }
 
         private RoutingResponse DemoRouting()
@@ -879,29 +884,63 @@ namespace CodexAccountSwitcher
             // The role limit is independent of the account, model catalogue and rule drafts.
             routingDefaults.IsEnabled = codexFields.IsEnabled = routingDetails.IsEnabled = refreshRouting.IsEnabled = !busy;
             routingSave.IsEnabled = !busy && routingData != null;
-            if (!busy && routingRefreshPending && !budgetLifetime.IsCancellationRequested)
+            if (!busy && routingRefreshPending && !closing && !budgetLifetime.IsCancellationRequested)
             {
                 routingRefreshPending = false;
                 RefreshRouting();
             }
         }
 
-        private async Task LoadRouting(bool preserveEdits = false)
+        private static RoutingResponse DecodeRouting(string raw, bool startup)
+        {
+            if (String.IsNullOrEmpty(raw)) return null;
+            try { return Json.Decode<RoutingResponse>(raw); }
+            catch (Exception)
+            {
+                if (!startup) throw;
+                return null;
+            }
+        }
+
+        private static bool HasRoutingSettings(RoutingResponse data)
+        {
+            return data != null && data.Settings != null && data.ImageOptions != null && data.Sources != null &&
+                data.Settings.Rules != null && data.Settings.Rules.Length <= 32;
+        }
+
+        private async Task LoadRouting(bool preserveEdits, bool startup = false)
         {
             SetRoutingBusy(true);
             routingStatus.Text = "正在讀取設定…";
             try
             {
+                var token = startup ? budgetLifetime.Token : CancellationToken.None;
                 var codexLoad = LoadCodexModels();
-                string raw = demo ? Json.Encode(DemoRouting()) : await BridgeQuotaReader.RoutingAsync("routing", null, CancellationToken.None);
+                string raw = await RoutingRead(token);
                 await codexLoad;
-                var data = String.IsNullOrEmpty(raw) ? null : Json.Decode<RoutingResponse>(raw);
-                if (data == null || data.Settings == null || data.ImageOptions == null || data.Sources == null || data.Settings.Rules == null || data.Settings.Rules.Length > 32)
-                { routingStatus.Text = data != null && !String.IsNullOrEmpty(data.Error) ? data.Error : "無法讀取模型與規則，請確認 AI Bridge 已安裝。"; return; }
+                if (closing || token.IsCancellationRequested) return;
+                var data = DecodeRouting(raw, startup);
+                if (startup && routingData == null && !HasRoutingSettings(data) &&
+                    (data == null || String.IsNullOrEmpty(data.Error)))
+                {
+                    if (routingRefreshPending) return;
+                    routingStatus.Text = "尚未讀取到模型與規則，正在重試…";
+                    await RoutingRetryDelay(token);
+                    if (closing || token.IsCancellationRequested || routingRefreshPending) return;
+                    data = DecodeRouting(await RoutingRead(token), startup);
+                    if (closing || token.IsCancellationRequested) return;
+                }
+                if (!HasRoutingSettings(data))
+                {
+                    routingStatus.Text = data != null && !String.IsNullOrEmpty(data.Error) ? data.Error :
+                        startup ? "無法讀取模型與規則，請按「重新整理」再試。" : "無法讀取模型與規則，請確認 AI Bridge 已安裝。";
+                    return;
+                }
                 BindRouting(data, preserveEdits && routingDirty);
                 routingStatus.Text = !String.IsNullOrEmpty(data.Error) ? data.Error : demo ? "示範模式，變更不會寫入設定。" :
                     routingDirty || codexDirty ? "有尚未儲存的變更" : "已載入設定";
             }
+            catch (OperationCanceledException) { }
             catch { routingStatus.Text = "無法讀取模型與規則，請稍後再試。"; }
             finally { SetRoutingBusy(false); }
         }
