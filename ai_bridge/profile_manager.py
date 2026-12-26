@@ -1,7 +1,7 @@
 """Private, explicit profiles for subscription-backed command-line agents."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -173,7 +173,8 @@ def _local_codex_copy(package: Path) -> str | None:
         for candidate in root.glob("*/codex.exe"):
             try:
                 if (candidate.resolve(strict=True) == candidate and candidate.is_file()
-                        and candidate.stat().st_size == size and _same_contents(package, candidate)):
+                        and candidate.stat().st_size == size and _trusted_codex(candidate)
+                        and _same_contents(package, candidate)):
                     return str(candidate)
             except (OSError, RuntimeError):
                 continue
@@ -258,32 +259,54 @@ def native_tool(name: str) -> str | None:
     return None
 
 
+def _codex_packages():
+    pattern = "OpenAI.Codex_*/app/resources/codex.exe"
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        yield from sorted((Path(local) / "Microsoft/WindowsApps").glob(pattern), reverse=True)
+    program_files = os.environ.get("ProgramFiles")
+    if program_files:
+        yield from sorted((Path(program_files) / "WindowsApps").glob(pattern), reverse=True)
+
+
+def legacy_codex_package(agent: Agent) -> Agent | None:
+    """Reconstruct the previous WindowsApps default for an exact queued identity check."""
+    if (os.name != "nt" or agent.provider != "codex" or not agent.auto_executable
+            or not agent.executable or not _managed_codex(Path(agent.executable))):
+        return None
+    try:
+        for path in _codex_packages():
+            if path.is_file():
+                resolved = path.resolve(strict=True)
+                if resolved == path:
+                    return replace(agent, executable=str(resolved))
+                break
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def _resolve_executable(provider: str, explicit: str | None = None, *, builds=None) -> str | None:
     name = _TOOLS.get(provider)
     if not name:
         raise ValueError(f"Unsupported provider: {provider}")
     candidates: list[Path] = []
-    rejected_builds = set()
     if explicit:
         path = Path(explicit).expanduser()
         if path.is_absolute():
             candidates.append(path)
         elif path.name == explicit and (resolved := native_tool(explicit)):
             candidates.append(Path(resolved))
+    elif provider == "codex" and os.name == "nt" and (
+            managed := _codex_builds() if builds is None else builds):
+        # Select before checking the signature. A failed probe must not select
+        # an older build or a package visible only to this process.
+        candidates.append(managed[0][0])
     else:
         if provider == "codex":
-            local = os.environ.get("LOCALAPPDATA")
-            if local:
-                candidates.extend(sorted(Path(local).glob("Microsoft/WindowsApps/OpenAI.Codex_*/app/resources/codex.exe"), reverse=True))
-            program_files = os.environ.get("ProgramFiles")
-            if program_files:
-                candidates.extend(sorted((Path(program_files) / "WindowsApps").glob("OpenAI.Codex_*/app/resources/codex.exe"), reverse=True))
+            candidates.extend(_codex_packages())
             candidates.extend(sorted((Path.home() / ".codex" / "bin").glob("**/codex.exe"), reverse=True))
             if os.name == "nt" and not any(p.is_file() for p in candidates):
-                for path, _ in _codex_builds() if builds is None else builds:
-                    if _trusted_codex(path):
-                        return str(path.resolve())
-                    rejected_builds.add(path)
                 try:
                     ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
                     process = subprocess.run(
@@ -300,8 +323,7 @@ def _resolve_executable(provider: str, explicit: str | None = None, *, builds=No
             if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
                 candidates.append(Path(os.environ["LOCALAPPDATA"]) / "Microsoft/WinGet/Links/claude.exe")
         found = native_tool(name)
-        # A managed build can also be on PATH. Probe it at most once per discovery.
-        if found and Path(found) not in rejected_builds:
+        if found:
             candidates.append(Path(found))
         if provider == "gemini" and os.environ.get("APPDATA"):
             candidates.append(Path(os.environ["APPDATA"]) / "npm/node_modules/@google/gemini-cli/dist/index.js")
@@ -324,11 +346,13 @@ def _resolve_executable(provider: str, explicit: str | None = None, *, builds=No
 def find_executable(provider: str, explicit: str | None = None, *, refresh: bool = False) -> str | None:
     if explicit or refresh:
         return _resolve_executable(provider, explicit)
-    # Include the live builds even for cached misses and still-present old versions.
+    # Check the live builds before cached package hits or misses. Only successful
+    # signatures are cached, so another lookup can recover from a transient failure.
     builds = _codex_builds() if provider == "codex" and os.name == "nt" else ()
+    if builds:
+        return _resolve_executable(provider, builds=builds)
     result = _find_default(provider, int(time.monotonic() // 30), os.environ.get("PATH"), str(Path.home()),
-                           os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA"), os.environ.get("ProgramFiles"),
-                           builds)
+                           os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA"), os.environ.get("ProgramFiles"))
     if provider == "codex" and os.name == "nt" and result and not Path(result).is_file():
         return _resolve_executable(provider)
     if provider == "claude" and result and claude_desktop.bundled(Path(result)) and not claude_desktop.trusted(Path(result)):
@@ -337,9 +361,9 @@ def find_executable(provider: str, explicit: str | None = None, *, refresh: bool
 
 
 @lru_cache(maxsize=32)
-def _find_default(provider, window, path, home, local, roaming, program_files, builds):
+def _find_default(provider, window, path, home, local, roaming, program_files):
     try:
-        return _resolve_executable(provider, builds=builds)
+        return _resolve_executable(provider, builds=())
     except OSError:
         if provider != "claude":
             raise

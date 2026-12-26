@@ -15,7 +15,7 @@ import time
 
 from . import codex_models, providers, workspace
 from .process_manager import run_process
-from .profile_manager import SECONDARY_TIMEOUT, agent_env, config_root, load_agents, worktree_root
+from .profile_manager import SECONDARY_TIMEOUT, agent_env, config_root, legacy_codex_package, load_agents, worktree_root
 from .security import private_file, redact
 from .storage import Store, TERMINAL
 
@@ -388,7 +388,12 @@ async def execute(store, root, ident, req):
                                    "message": "Cannot locate or verify codex.exe at execution time"}
                 return
         if not _matches_agent(req, agent):
-            raise ValueError("Agent configuration changed after submission")
+            # Older auto-discovery bound the package path. Inspect and run that
+            # same agent only if it passes the full, original identity check.
+            package = await asyncio.to_thread(legacy_codex_package, agent)
+            if package is None or not _matches_agent(req, package):
+                raise ValueError("Agent configuration changed after submission")
+            agent = package
         if req.get("routed_model"):
             model = req["routed_model"]
             if agent.provider == "codex":

@@ -30,12 +30,14 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(providers.codex, "validate_customizations"))
         self.package = program / "WindowsApps/OpenAI.Codex_2_x64__test/app/resources/codex.exe"
         self.copy = local / "OpenAI/Codex/bin/abcdef0123456789/codex.exe"
-        for path in self.package, self.copy:
-            path.parent.mkdir(parents=True)
-            path.write_bytes(b"build 2")
+        self.package.parent.mkdir(parents=True)
+        self.package.write_bytes(b"build 2")
         self.config = self.root / "agents.toml"
         self.config.write_text('[[agents]]\nid="codex-secondary"\nprovider="codex"\n')
+        # Keep a package-bound agent and its cached discovery from before the managed install.
         self.agent = profiles.load_agents()["codex-secondary"]
+        self.copy.parent.mkdir(parents=True)
+        self.copy.write_bytes(b"build 2")
 
     def windows_probe(self, args, **kwargs):
         self.assertEqual(kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
@@ -55,6 +57,38 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
         os.utime(newer, ns=(stamp, stamp))
         return newer
 
+    def request(self, agent):
+        digest = task_manager.identity(agent)
+        return dict(identity=digest, agent_id=agent.id, save_diagnostics=False,
+                    execution_identity=task_manager._execution_identity(agent, digest, False),
+                    execution_mode="read_only", session_id=None, working_directory=str(self.root),
+                    context_files=[], prompt="test", timeout=10)
+
+    async def assert_worker_inspects(self, req, expected):
+        store = Mock()
+        store.row.return_value = {"cancel": True}
+        info = dict(available=True, modes=["read_only"], authentication="authenticated")
+        with patch.object(providers, "inspect_agent", return_value=info) as inspect:
+            await task_manager.execute(store, self.root, "job", req)
+        inspect.assert_awaited_once_with(expected)
+        store.finish.assert_called_once_with("job", "cancelled", {})
+
+    async def test_different_package_visibility_and_path_select_the_same_signed_build(self):
+        self.package.write_bytes(b"build 1")
+        submitted = profiles.load_agents()[self.agent.id]
+        self.assertEqual(submitted.executable, str(self.copy))
+        self.assertEqual(submitted.launch_executable, str(self.copy))
+        req = self.request(submitted)
+        profiles._find_default.cache_clear()
+        profiles._signed_codex.cache_clear()
+        other = Path.home() / ".codex/bin/codex.exe"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"build 0")
+        with patch.dict(os.environ, ProgramFiles=str(self.root / "hidden"), PATH=str(other.parent)):
+            await self.assert_worker_inspects(req, submitted)
+        self.assertEqual([call.kwargs["env"]["BRIDGE_CODEX_EXE"] for call in self.run.call_args_list],
+                         [str(self.copy)] * 2)
+
     async def test_mcp_and_worker_paths_agree_but_rotated_identity_is_rejected(self):
         self.package.unlink()
         with patch.dict(os.environ, PATH=str(self.copy.parent)):
@@ -68,13 +102,30 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
 
         newer = self.newer_build()
         self.assertEqual(profiles.load_agents()[self.agent.id].executable, str(newer))
-        req = dict(identity=task_manager.identity(submitted), agent_id=self.agent.id)
+        req = self.request(submitted)
         store = Mock()
         with patch.object(providers, "inspect_agent") as inspect:
-            await task_manager.execute(store, self.root, "changed", req)
+            for request in (req, dict(identity=req["identity"], agent_id=self.agent.id)):
+                await task_manager.execute(store, self.root, "changed", request)
+                self.assertEqual(store.finish.call_args.args[2]["error"]["message"],
+                                 "Agent configuration changed after submission")
         inspect.assert_not_awaited()
-        self.assertEqual(store.finish.call_args.args[2]["error"]["message"],
-                         "Agent configuration changed after submission")
+
+    async def test_explicit_mismatches_never_use_package_compatibility(self):
+        auto = profiles.load_agents()[self.agent.id]
+        original = self.config.read_text()
+        explicit_package = replace(self.agent, auto_executable=False)
+        store = Mock()
+        with patch.object(providers, "inspect_agent") as inspect, patch.object(task_manager, "run_process") as run:
+            for submitted, explicit in ((auto, self.copy), (auto, self.package), (self.agent, self.copy),
+                                        (explicit_package, None), (explicit_package, self.copy)):
+                with self.subTest(submitted=submitted, explicit=explicit):
+                    self.config.write_text(original + (f"executable='{explicit}'" if explicit else ""))
+                    await task_manager.execute(store, self.root, "changed", self.request(submitted))
+                    self.assertEqual(store.finish.call_args.args[2]["error"]["message"],
+                                     "Agent configuration changed after submission")
+        inspect.assert_not_awaited()
+        run.assert_not_awaited()
 
     def test_cached_miss_install_rotation_and_child_path(self):
         self.package.unlink()
@@ -106,8 +157,8 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(profiles.find_executable("codex"), str(self.copy))
         self.assertEqual(self.run.call_count, 2)
 
-    def test_signature_failures_cannot_fall_through_to_path(self):
-        self.package.unlink()
+    def test_signature_failures_cannot_fall_through_to_older_build_package_or_path(self):
+        newest = self.newer_build()
         os.environ["PATH"] = str(self.copy.parent)
         for code, subject in [(1, PUBLISHER), (0, b""), (0, PUBLISHER.replace(b"LLC", b"LLC Labs", 1)),
                               (0, PUBLISHER.replace(b'O="OpenAI', b'O="Other')), (0, b"extra\n" + PUBLISHER)]:
@@ -116,8 +167,9 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
                 self.run.reset_mock()
                 self.signature = subprocess.CompletedProcess([], code, stdout=subject)
                 self.assertIsNone(profiles._resolve_executable("codex"))
-                self.assertEqual(self.run.call_count, 2)  # One signature probe and one package probe.
-                self.assertIsNone(profiles.find_executable("codex", str(self.copy)))
+                self.run.assert_called_once()
+                self.assertEqual(self.run.call_args.kwargs["env"]["BRIDGE_CODEX_EXE"], str(newest))
+                self.assertIsNone(profiles.find_executable("codex", str(newest)))
         for error in (OSError(), subprocess.TimeoutExpired("powershell", 15)):
             profiles._signed_codex.cache_clear()
             self.run.side_effect = error
@@ -127,14 +179,15 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
         for failure in (subprocess.TimeoutExpired("powershell", 15), OSError(),
                         subprocess.CompletedProcess([], 1, stdout=PUBLISHER),
                         subprocess.CompletedProcess([], 0, stdout=b"wrong publisher")):
-            with self.subTest(failure=failure):
-                profiles._signed_codex.cache_clear()
-                self.run.reset_mock()
-                self.run.side_effect = [failure, self.signature]
-                self.assertIsNone(profiles.find_executable("codex", str(self.copy)))
-                for _ in range(2):
-                    self.assertEqual(profiles.find_executable("codex", str(self.copy)), str(self.copy))
-                self.assertEqual(self.run.call_count, 2)
+            for explicit in (None, str(self.copy)):
+                with self.subTest(failure=failure, explicit=explicit):
+                    profiles._signed_codex.cache_clear()
+                    self.run.reset_mock()
+                    self.run.side_effect = [failure, self.signature]
+                    self.assertIsNone(profiles.find_executable("codex", explicit))
+                    for _ in range(2):
+                        self.assertEqual(profiles.find_executable("codex", explicit), str(self.copy))
+                    self.assertEqual(self.run.call_count, 2)
 
     async def test_worker_rechecks_explicit_build_once_without_falling_back(self):
         self.config.write_text(self.config.read_text() + f"executable='{self.copy}'")
@@ -142,11 +195,7 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
         # Neither the scheduler nor profile and budget checks need to probe a peer's executable.
         with self.config.open("a") as config:
             config.write(f"\n[[agents]]\nid='peer'\nprovider='codex'\nexecutable='{self.newer_build()}'")
-        digest = task_manager.identity(submitted)
-        req = dict(identity=digest, agent_id=submitted.id, save_diagnostics=False,
-                   execution_identity=task_manager._execution_identity(submitted, digest, False),
-                   execution_mode="read_only", session_id=None, working_directory=str(self.root),
-                   context_files=[], prompt="test", timeout=10)
+        req = self.request(submitted)
         store = Mock()
         store.row.return_value = {"cancel": False}
         info = dict(available=True, modes=["read_only"], authentication="authenticated")
@@ -179,23 +228,27 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
                     run.assert_awaited_once()
                     self.assertEqual(run.await_args.args[0][:2], [str(self.copy), "exec"])
 
-    async def test_worker_retries_cached_automatic_miss_for_legacy_request(self):
-        self.package.unlink()
+    async def test_worker_retries_same_automatic_build_for_legacy_request(self):
+        newest = self.newer_build()
         submitted = profiles.load_agents()[self.agent.id]
         req = dict(identity=task_manager.identity(submitted), agent_id=submitted.id,
                    execution_mode="read_only", session_id=None)
         profiles._find_default.cache_clear()
         profiles._signed_codex.cache_clear()
-        self.signature = subprocess.CompletedProcess([], 1, stdout=b"")
+        self.run.reset_mock()
+        self.run.side_effect = [subprocess.TimeoutExpired("powershell", 15), self.signature]
+        await self.assert_worker_inspects(req, submitted)
+        self.assertEqual([call.kwargs["env"]["BRIDGE_CODEX_EXE"] for call in self.run.call_args_list],
+                         [str(newest)] * 2)
+
+    async def test_worker_retries_cached_package_miss_without_managed_builds(self):
+        self.copy.unlink()
+        self.package.unlink()
+        profiles._find_default.cache_clear()
         self.assertIsNone(profiles.find_executable("codex"))
-        self.signature = subprocess.CompletedProcess([], 0, stdout=PUBLISHER)
-        store = Mock()
-        store.row.return_value = {"cancel": True}
-        info = dict(available=True, modes=["read_only"], authentication="authenticated")
-        with patch.object(providers, "inspect_agent", return_value=info) as inspect:
-            await task_manager.execute(store, self.root, "job", req)
-        inspect.assert_awaited_once_with(submitted)
-        store.finish.assert_called_once_with("job", "cancelled", {})
+        self.package.write_bytes(b"build 2")
+        self.assertIsNone(profiles.find_executable("codex"))
+        await self.assert_worker_inspects(self.request(self.agent), self.agent)
 
     def test_replacement_with_restored_mtime_is_rechecked_before_launch(self):
         self.package.unlink()
@@ -222,6 +275,27 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(linked=linked), patch.object(Path, "lstat", lstat):
                 self.assertIsNone(profiles._resolve_executable("codex"))
         self.assertTrue(all("Get-Process" in call.args[0][-1] for call in self.run.call_args_list))
+
+    async def test_queued_package_uses_original_cli_or_fails_if_missing(self):
+        req = self.request(self.agent)
+        self.copy.write_bytes(b"build 3")
+        self.assertFalse(task_manager._matches_agent(req, profiles.load_agents()[self.agent.id]))
+        store = Mock()
+        store.row.return_value = {"cancel": False}
+        info = dict(available=True, modes=["read_only"], authentication="authenticated")
+        output = '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n{"type":"turn.completed"}'
+        with patch.object(providers, "inspect_agent", return_value=info) as inspect, \
+                patch.object(task_manager, "worktree_root"), patch("ai_bridge.routing.check_worker_budget"), \
+                patch.object(task_manager.workspace, "prepare", return_value={"cwd": self.root}), \
+                patch.object(task_manager, "run_process", return_value=(output, "", 0, "completed")) as run:
+            await task_manager.execute(store, self.root, "job", req)
+            self.assertEqual(store.finish.call_args.args[1], "completed")
+            self.assertEqual(run.await_args.args[0][:2], [str(self.package), "exec"])
+            self.package.unlink()
+            await task_manager.execute(store, self.root, "missing", req)
+            self.assertIn("Agent configuration changed", store.finish.call_args.args[2]["error"]["message"])
+            inspect.assert_awaited_once_with(self.agent)
+            run.assert_awaited_once()
 
     async def test_old_mcp_identity_runs_inspected_copy_and_still_rejects_changes(self):
         legacy = ("codex", str(self.agent.profile_directory), str(self.package), None, {})
@@ -271,6 +345,9 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(profiles._same_contents(self.package, self.copy))
 
     def test_revalidate_even_with_same_size_and_timestamp_and_fall_back(self):
+        self.signature = subprocess.CompletedProcess([], 1, stdout=PUBLISHER)
+        self.assertEqual(self.agent.launch_executable, str(self.package))
+        self.signature = subprocess.CompletedProcess([], 0, stdout=PUBLISHER)
         self.assertEqual(self.agent.launch_executable, str(self.copy))
         with patch.object(profiles, "_same_contents", side_effect=PermissionError):
             self.assertEqual(self.agent.launch_executable, str(self.package))
@@ -298,6 +375,7 @@ class CodexExecutableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replace(self.agent, executable=str(unrelated)).launch_executable, str(unrelated))
 
     def test_removed_cached_package_is_rediscovered(self):
+        self.copy.unlink()
         updated = self.package.parents[3] / "OpenAI.Codex_3_x64__test/app/resources/codex.exe"
         updated.parent.mkdir(parents=True)
         updated.write_bytes(b"build 3")
