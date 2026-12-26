@@ -31,9 +31,17 @@ namespace CodexAccountSwitcher
         private static MainView RoutingStartupView()
         {
             var view = new MainView(true);
-            // Demo construction already loaded routing. Simulate startup without a cached response.
+            // Demo construction already bound both settings. Simulate a cold start.
             typeof(MainView).GetField("routingData", PrivateInstance).SetValue(view, null);
+            typeof(MainView).GetField("codexOptions", PrivateInstance).SetValue(view, null);
+            Field<ComboBox>(view, "codexModel").ItemsSource = null;
+            Field<ComboBox>(view, "codexEffort").ItemsSource = null;
             return view;
+        }
+        private static CodexModelResponse AstraSettings()
+        {
+            return new CodexModelResponse { model = "gpt-6.3-astra", reasoning_effort = "ultra", available = true,
+                models = new[] { new CodexModelOption { model = "gpt-6.3-astra", efforts = new[] { "medium", "ultra" } } } };
         }
         private static void Toggle(CheckBox box)
         {
@@ -259,7 +267,7 @@ namespace CodexAccountSwitcher
                     int reads = 0, budgets = 0;
                     var success = view.RoutingRead;
                     var delay = new TaskCompletionSource<bool>();
-                    view.RoutingRead = token => ++reads == 1 ? Task.FromResult<string>(null) : success(token);
+                    view.RoutingRead = (retry, token) => ++reads == 1 ? Task.FromResult<string>(null) : success(retry, token);
                     view.RoutingRetryDelay = token => delay.Task;
                     view.BudgetRequest = (command, input, token) => {
                         budgets++;
@@ -277,6 +285,117 @@ namespace CodexAccountSwitcher
                 }
                 finally { view.Window.Close(); }
             });
+            test("Startup retries only missing model settings and restores Astra and Ultra", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    int reads = 0, delays = 0;
+                    var routing = view.RoutingRead;
+                    var attempts = new List<bool>();
+                    view.RoutingRead = (retry, token) => { reads++; return routing(retry, token); };
+                    view.CodexModelsRead = (retry, token) => {
+                        attempts.Add(retry);
+                        return Task.FromResult(retry ? Json.Encode(AstraSettings()) : null);
+                    };
+                    view.RoutingRetryDelay = token => Task.FromResult(++delays);
+                    view.ShowQuotaPage(startup: true);
+                    Check(reads == 1 && delays == 1 && attempts.SequenceEqual(new[] { false, true }));
+                    Check((string)Field<ComboBox>(view, "codexModel").SelectedValue == "gpt-6.3-astra");
+                    var effort = Field<ComboBox>(view, "codexEffort");
+                    Check(effort.IsEnabled && (string)effort.SelectedValue == "ultra" && !Field<bool>(view, "codexDirty"));
+                    Check(Button(view, "RoutingSave").IsEnabled && !Field<TextBlock>(view, "codexModelNote").Text.Contains("重試"));
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Startup shares one delay for missing routing and malformed models and retries both in parallel", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    int reads = 0, models = 0, delays = 0, budgets = 0;
+                    var routing = view.RoutingRead;
+                    var pending = new TaskCompletionSource<string>();
+                    view.RoutingRead = (retry, token) => { reads++; return retry ? routing(retry, token) : Task.FromResult("{}"); };
+                    view.CodexModelsRead = (retry, token) => { models++; return retry ? pending.Task : Task.FromResult("{"); };
+                    view.BudgetRequest = (command, input, token) => {
+                        budgets++;
+                        return Task.FromResult(Json.Encode(new { Ok = true, Enabled = true, Error = "" }));
+                    };
+                    view.RoutingRetryDelay = token => Task.FromResult(++delays);
+                    view.ShowQuotaPage(startup: true);
+                    Check(reads == 2 && models == 2 && delays == 1 && budgets == 1 && !Button(view, "RoutingSave").IsEnabled);
+                    pending.SetResult(Json.Encode(AstraSettings()));
+                    view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(Button(view, "RoutingSave").IsEnabled && (string)Field<ComboBox>(view, "codexEffort").SelectedValue == "ultra");
+                    Check(reads == 2 && models == 2 && delays == 1 && budgets == 1);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Startup caps incomplete models at two without inventing Automatic and manual refresh reads once", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    int reads = 0, delays = 0;
+                    var incomplete = AstraSettings();
+                    incomplete.reasoning_effort = null;
+                    view.CodexModelsRead = (retry, token) => Task.FromResult(++reads == 1 ? Json.Encode(incomplete) : "{}");
+                    view.RoutingRetryDelay = token => Task.FromResult(++delays);
+                    view.ShowQuotaPage(startup: true);
+                    Check(reads == 2 && delays == 1 && Button(view, "RoutingSave").IsEnabled);
+                    Check(Field<ComboBox>(view, "codexModel").SelectedItem == null && Field<ComboBox>(view, "codexEffort").SelectedItem == null);
+                    Check(!Field<Grid>(view, "codexFields").IsEnabled && Field<TextBlock>(view, "codexModelNote").Text.Contains("重新整理"));
+                    Click(view, "RoutingRefresh");
+                    Check(reads == 3 && delays == 1 && !Field<bool>(view, "codexDirty"));
+                    view.CodexModelsRead = (retry, token) => Task.FromResult(Json.Encode(AstraSettings()));
+                    Click(view, "RoutingRefresh");
+                    Check(Field<ComboBox>(view, "codexEffort").IsEnabled && (string)Field<ComboBox>(view, "codexEffort").SelectedValue == "ultra");
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Startup preserves explicit model unavailability without retrying", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    int reads = 0, delays = 0;
+                    var offline = AstraSettings();
+                    offline.available = false;
+                    offline.models = new CodexModelOption[0];
+                    offline.reason = "目前無法確認副 Codex 的模型清單";
+                    view.CodexModelsRead = (retry, token) => { reads++; return Task.FromResult(Json.Encode(offline)); };
+                    view.RoutingRetryDelay = token => Task.FromResult(++delays);
+                    view.ShowQuotaPage(startup: true);
+                    Check(reads == 1 && delays == 0 && Field<TextBlock>(view, "codexModelNote").Text.Contains(offline.reason));
+                    Check((string)Field<ComboBox>(view, "codexModel").SelectedValue == offline.model);
+                    Check((string)Field<ComboBox>(view, "codexEffort").SelectedValue == offline.reasoning_effort);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Missing model inventory preserves the last valid selection and unsaved effort", delegate
+            {
+                var view = RoutingStartupView();
+                try
+                {
+                    var settings = AstraSettings();
+                    view.BindCodexModels(settings, false);
+                    var invalid = AstraSettings();
+                    invalid.models[0].efforts = null;
+                    int reads = 0;
+                    view.CodexModelsRead = (retry, token) => { reads++; return Task.FromResult(Json.Encode(invalid)); };
+                    view.RoutingRetryDelay = token => Task.FromResult(0);
+                    view.ShowQuotaPage(startup: true);
+                    var effort = Field<ComboBox>(view, "codexEffort");
+                    Check(reads == 2 && Field<CodexModelResponse>(view, "codexOptions") == settings && (string)effort.SelectedValue == "ultra");
+                    effort.SelectedValue = "medium";
+                    Click(view, "RoutingRefresh");
+                    Check(reads == 3 && Field<CodexModelResponse>(view, "codexOptions") == settings);
+                    Check((string)effort.SelectedValue == "medium" && Field<bool>(view, "codexDirty"));
+                    Check(Field<TextBlock>(view, "codexModelNote").Text.Contains("重新整理"));
+                }
+                finally { view.Window.Close(); }
+            });
             test("Startup caps unusable routing replies at two and manual refresh stays single-shot", delegate
             {
                 var view = RoutingStartupView();
@@ -284,7 +403,7 @@ namespace CodexAccountSwitcher
                 {
                     int reads = 0, delays = 0;
                     var success = view.RoutingRead;
-                    view.RoutingRead = token => Task.FromResult(++reads == 1 ? "{" : "{}");
+                    view.RoutingRead = (retry, token) => Task.FromResult(++reads == 1 ? "{" : "{}");
                     view.RoutingRetryDelay = token => Task.FromResult(++delays);
                     view.ShowQuotaPage(startup: true);
                     Check(reads == 2 && delays == 1 && !Button(view, "RoutingSave").IsEnabled);
@@ -304,7 +423,7 @@ namespace CodexAccountSwitcher
                 try
                 {
                     int reads = 0;
-                    view.RoutingRead = token => { reads++; return Task.FromResult(Json.Encode(new { Error = "設定無效" })); };
+                    view.RoutingRead = (retry, token) => { reads++; return Task.FromResult(Json.Encode(new { Error = "設定無效" })); };
                     view.ShowQuotaPage(startup: true);
                     Check(reads == 1 && Field<TextBlock>(view, "routingStatus").Text == "設定無效");
                 }
@@ -313,27 +432,46 @@ namespace CodexAccountSwitcher
             test("Closing during the startup routing delay cancels the retry", delegate
             {
                 var view = RoutingStartupView();
-                int reads = 0;
+                int reads = 0, models = 0;
                 var delay = new TaskCompletionSource<bool>();
                 CancellationToken lifetime = CancellationToken.None;
-                view.RoutingRead = token => { reads++; return Task.FromResult<string>(null); };
+                view.RoutingRead = (retry, token) => { reads++; return Task.FromResult<string>(null); };
+                view.CodexModelsRead = (retry, token) => { models++; return Task.FromResult<string>(null); };
                 view.RoutingRetryDelay = token => { lifetime = token; return delay.Task; };
                 view.ShowQuotaPage(startup: true);
                 view.Window.Close();
                 delay.SetResult(true);
                 view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
-                Check(lifetime.IsCancellationRequested && reads == 1 && !Field<bool>(view, "routingBusy"));
+                Check(lifetime.IsCancellationRequested && reads == 1 && models == 1 && !Field<bool>(view, "routingBusy"));
+            });
+            test("Closing during the startup model retry cancels both attempts and ignores a late reply", delegate
+            {
+                var view = RoutingStartupView();
+                var tokens = new List<CancellationToken>();
+                var pending = new TaskCompletionSource<string>();
+                view.CodexModelsRead = (retry, token) => {
+                    tokens.Add(token);
+                    return retry ? pending.Task : Task.FromResult<string>(null);
+                };
+                view.RoutingRetryDelay = token => Task.FromResult(0);
+                view.ShowQuotaPage(startup: true);
+                view.Window.Close();
+                pending.SetResult(Json.Encode(AstraSettings()));
+                view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                Check(tokens.Count == 2 && tokens.All(t => t.IsCancellationRequested));
+                Check(!Field<bool>(view, "routingBusy") && Field<CodexModelResponse>(view, "codexOptions") == null);
             });
             test("A newer refresh during the startup routing delay replaces the retry", delegate
             {
                 var view = RoutingStartupView();
                 try
                 {
-                    int reads = 0, delays = 0;
-                    view.RoutingRead = token => { reads++; return Task.FromResult<string>(null); };
+                    int reads = 0, delays = 0, models = 0, retries = 0;
+                    view.RoutingRead = (retry, token) => { reads++; if (retry) retries++; return Task.FromResult<string>(null); };
+                    view.CodexModelsRead = (retry, token) => { models++; if (retry) retries++; return Task.FromResult<string>(null); };
                     view.RoutingRetryDelay = token => { view.ShowQuotaPage(); return Task.FromResult(++delays); };
                     view.ShowQuotaPage(startup: true);
-                    Check(reads == 2 && delays == 1 && !Field<bool>(view, "routingRefreshPending"));
+                    Check(reads == 2 && models == 2 && delays == 1 && retries == 0 && !Field<bool>(view, "routingRefreshPending"));
                 }
                 finally { view.Window.Close(); }
             });
@@ -718,6 +856,25 @@ namespace CodexAccountSwitcher
                 {
                     bool rejected = false;
                     try { BridgeQuotaReader.RosterTasksAsync(System.Threading.CancellationToken.None, bad); }
+                    catch (ArgumentException) { rejected = true; }
+                    Check(rejected);
+                }
+            });
+            test("Settings reads permit only the two exact read-only commands on startup retry", delegate
+            {
+                var cancelled = new CancellationToken(true);
+                foreach (string command in new[] { "routing", "codex-models --settings-only" })
+                {
+                    var read = BridgeQuotaReader.ReadSettingsAsync(command, true, cancelled);
+                    try { read.GetAwaiter().GetResult(); }
+                    catch (OperationCanceledException) { }
+                    Check(read.IsCanceled);
+                }
+                foreach (string command in new[] { "save-routing", "codex-models --settings-only --model automatic --reasoning-effort automatic",
+                    "auth claude --provider claude", "roster-tasks", "budget-limit", "quota --overview" })
+                {
+                    bool rejected = false;
+                    try { BridgeQuotaReader.ReadSettingsAsync(command, true, cancelled); }
                     catch (ArgumentException) { rejected = true; }
                     Check(rejected);
                 }

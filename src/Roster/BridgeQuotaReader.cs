@@ -11,6 +11,8 @@ namespace CodexAccountSwitcher
     internal static class BridgeQuotaReader
     {
         private const int OutputLimit = 131072;
+        private const int DefaultTimeoutMs = 45000;
+        internal const string ModelSettingsCommand = "codex-models --settings-only";
 
         private static QuotaCard[] Unavailable()
         {
@@ -94,6 +96,14 @@ namespace CodexAccountSwitcher
             return Regex.IsMatch(command, @"\Aauth [a-zA-Z0-9][a-zA-Z0-9_-]{0,63} --provider (claude|antigravity)\z");
         }
 
+        internal static Task<string> ReadSettingsAsync(string command, bool startupRetry, CancellationToken token)
+        {
+            if (command != "routing" && command != ModelSettingsCommand) throw new ArgumentException("Invalid settings read");
+            // Only a repeated startup read gets room for signature verification (60 s) and inventory (12 s).
+            int timeoutMs = startupRetry ? 90000 : DefaultTimeoutMs;
+            return Task.Run(() => Read(command, null, token, timeoutMs), token);
+        }
+
         internal static Task<string> RoutingAsync(string command, string input, CancellationToken token)
         {
             if (!IsLogin(command) && command != "add-agent antigravity antigravity" && command != "add-agent claude claude" && command != "routing" && command != "save-routing" && command != "budget-limit" && command != "budget-status" && command != "budget-wake" && command != "budget-wake-rest" && command != "budget-ack" && command != "budget-allow" && command != "budget-reset" && command != "quota-resets" && command != "quota-reset") throw new ArgumentException("Invalid command");
@@ -110,7 +120,7 @@ namespace CodexAccountSwitcher
 
         internal static Task<string> CodexModelsAsync(string model = null, string effort = null)
         {
-            string command = "codex-models --settings-only";
+            string command = ModelSettingsCommand;
             if (model != null || effort != null)
             {
                 const string token = @"\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z";
@@ -154,7 +164,7 @@ namespace CodexAccountSwitcher
             catch (Exception) { return null; }
         }
 
-        private static string Read(string command, string input, CancellationToken token)
+        private static string Read(string command, string input, CancellationToken token, int timeoutMs = DefaultTimeoutMs)
         {
             try
             {
@@ -201,7 +211,7 @@ namespace CodexAccountSwitcher
                             var bytes = Encoding.UTF8.GetBytes(input);
                             using (var stream = process.StandardInput.BaseStream) stream.Write(bytes, 0, bytes.Length);
                         }
-                        if (!process.WaitForExit(45000)) { Kill(process); return null; }
+                        if (!process.WaitForExit(timeoutMs)) { Kill(process); return null; }
                         token.ThrowIfCancellationRequested();
                         if (!Task.WaitAll(new Task[] { output, errors }, 2000) || process.ExitCode != 0 || output.Result == null) return null;
                         return output.Result;

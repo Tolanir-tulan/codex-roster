@@ -147,7 +147,8 @@ namespace CodexAccountSwitcher
         private readonly Dictionary<RoutingRule, TextBox> percentBoxes = new Dictionary<RoutingRule, TextBox>();
         private Button routingSave, routingAdd, addClaude, loginClaude;
         private bool routingBusy, routingDirty, routingRefreshPending;
-        internal Func<CancellationToken, Task<string>> RoutingRead { get; set; }
+        internal Func<bool, CancellationToken, Task<string>> RoutingRead { get; set; }
+        internal Func<bool, CancellationToken, Task<string>> CodexModelsRead { get; set; }
         internal Func<CancellationToken, Task> RoutingRetryDelay { get; set; }
         private const string AutoModel = "automatic";
         private ComboBox codexModel, codexEffort;
@@ -228,8 +229,11 @@ namespace CodexAccountSwitcher
 
         private void InitializeRoutingPage()
         {
-            RoutingRead = token => demo ? Task.FromResult(Json.Encode(DemoRouting())) :
-                BridgeQuotaReader.RoutingAsync("routing", null, token);
+            RoutingRead = (retry, token) => demo ? Task.FromResult(Json.Encode(DemoRouting())) :
+                BridgeQuotaReader.ReadSettingsAsync("routing", retry, token);
+            CodexModelsRead = (retry, token) => demo ? Task.FromResult(Json.Encode(new CodexModelResponse {
+                model = AutoModel, reasoning_effort = AutoModel, reason = "示範模式未連線。" })) :
+                BridgeQuotaReader.ReadSettingsAsync(BridgeQuotaReader.ModelSettingsCommand, retry, token);
             RoutingRetryDelay = token => Task.Delay(1000, token);
             InitializeBridgeTasks();
             Click("ProfileRolesButton", delegate { ScrollToSection(Element<Grid>("RoutingSection")); });
@@ -687,21 +691,38 @@ namespace CodexAccountSwitcher
             UpdateCodexNote();
         }
 
-        private async Task LoadCodexModels()
+        private static bool HasCodexSettings(CodexModelResponse data)
+        {
+            if (data == null || String.IsNullOrWhiteSpace(data.model) || String.IsNullOrWhiteSpace(data.reasoning_effort))
+                return false;
+            if (!data.available) return !String.IsNullOrWhiteSpace(data.reason);
+            return data.models != null && data.models.Length > 0 && data.models.All(m =>
+                m != null && !String.IsNullOrWhiteSpace(m.model) && m.efforts != null &&
+                !m.efforts.Any(String.IsNullOrWhiteSpace));
+        }
+
+        private async Task<bool> LoadCodexModels(bool startupRetry = false, CancellationToken token = default(CancellationToken))
         {
             codexModelNote.Text = "正在查詢副帳號支援的模型…";
+            CodexModelResponse data = null;
             try
             {
-                var data = demo ? new CodexModelResponse { model = AutoModel, reasoning_effort = AutoModel,
-                    reason = "示範模式未連線。"} : Json.Decode<CodexModelResponse>(await BridgeQuotaReader.CodexModelsAsync());
-                BindCodexModels(data, codexDirty);
+                string raw = await CodexModelsRead(startupRetry, token);
+                if (!String.IsNullOrWhiteSpace(raw)) data = Json.Decode<CodexModelResponse>(raw);
             }
-            catch
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { /* Treat an unreadable reply like a missing one. */ }
+            if (closing || token.IsCancellationRequested || routingRefreshPending) return false;
+            if (HasCodexSettings(data))
             {
-                BindCodexModels(new CodexModelResponse { reason = "無法讀取副 Codex 設定，請確認 AI Bridge 已安裝並重新整理。",
-                    model = codexOptions == null ? null : codexOptions.model,
-                    reasoning_effort = codexOptions == null ? null : codexOptions.reasoning_effort }, codexDirty);
+                BindCodexModels(data, codexDirty);
+                return true;
             }
+            // A missing preference must not replace a saved selection or a draft with Automatic.
+            bool explained = data != null && !String.IsNullOrWhiteSpace(data.reason);
+            codexModelNote.Text = explained ? data.reason : "無法讀取副 Codex 設定，請按「重新整理」再試。";
+            codexModelNote.Foreground = RosterTheme.Warning;
+            return explained;
         }
 
         private async Task<bool> SaveCodexModels()
@@ -882,7 +903,8 @@ namespace CodexAccountSwitcher
         {
             routingBusy = busy;
             // The role limit is independent of the account, model catalogue and rule drafts.
-            routingDefaults.IsEnabled = codexFields.IsEnabled = routingDetails.IsEnabled = refreshRouting.IsEnabled = !busy;
+            routingDefaults.IsEnabled = routingDetails.IsEnabled = refreshRouting.IsEnabled = !busy;
+            codexFields.IsEnabled = !busy && codexOptions != null;
             routingSave.IsEnabled = !busy && routingData != null;
             if (!busy && routingRefreshPending && !closing && !budgetLifetime.IsCancellationRequested)
             {
@@ -915,20 +937,24 @@ namespace CodexAccountSwitcher
             try
             {
                 var token = startup ? budgetLifetime.Token : CancellationToken.None;
-                var codexLoad = LoadCodexModels();
-                string raw = await RoutingRead(token);
-                await codexLoad;
-                if (closing || token.IsCancellationRequested) return;
-                var data = DecodeRouting(raw, startup);
-                if (startup && routingData == null && !HasRoutingSettings(data) &&
-                    (data == null || String.IsNullOrEmpty(data.Error)))
+                var codexLoad = LoadCodexModels(false, token);
+                var routingLoad = RoutingRead(false, token);
+                await Task.WhenAll(codexLoad, routingLoad);
+                if (closing || token.IsCancellationRequested || routingRefreshPending) return;
+                var data = DecodeRouting(routingLoad.Result, startup);
+                bool retryRouting = !HasRoutingSettings(data) && (data == null || String.IsNullOrEmpty(data.Error));
+                bool retryModels = !codexLoad.Result;
+                if (startup && routingData == null && (retryRouting || retryModels))
                 {
-                    if (routingRefreshPending) return;
-                    routingStatus.Text = "尚未讀取到模型與規則，正在重試…";
+                    if (retryModels) codexModelNote.Text = "尚未讀取到副 Codex 設定，正在重試…";
+                    routingStatus.Text = retryRouting ? "尚未讀取到模型與規則，正在重試…" : codexModelNote.Text;
                     await RoutingRetryDelay(token);
                     if (closing || token.IsCancellationRequested || routingRefreshPending) return;
-                    data = DecodeRouting(await RoutingRead(token), startup);
-                    if (closing || token.IsCancellationRequested) return;
+                    if (retryModels) codexLoad = LoadCodexModels(true, token);
+                    if (retryRouting) routingLoad = RoutingRead(true, token);
+                    await Task.WhenAll(codexLoad, routingLoad);
+                    if (closing || token.IsCancellationRequested || routingRefreshPending) return;
+                    if (retryRouting) data = DecodeRouting(routingLoad.Result, startup);
                 }
                 if (!HasRoutingSettings(data))
                 {
@@ -937,7 +963,8 @@ namespace CodexAccountSwitcher
                     return;
                 }
                 BindRouting(data, preserveEdits && routingDirty);
-                routingStatus.Text = !String.IsNullOrEmpty(data.Error) ? data.Error : demo ? "示範模式，變更不會寫入設定。" :
+                routingStatus.Text = !String.IsNullOrEmpty(data.Error) ? data.Error : !codexLoad.Result ? codexModelNote.Text :
+                    demo ? "示範模式，變更不會寫入設定。" :
                     routingDirty || codexDirty ? "有尚未儲存的變更" : "已載入設定";
             }
             catch (OperationCanceledException) { }
