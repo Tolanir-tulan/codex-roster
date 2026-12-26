@@ -40,7 +40,24 @@ namespace CodexAccountSwitcher
         }
     }
 
-    public sealed class AccountRow : INotifyPropertyChanged
+    public abstract class AccountCard : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
+        protected void NotifyPropertyChanged(string name)
+        {
+            var handler = PropertyChanged; if (handler != null) handler(this, new PropertyChangedEventArgs(name));
+        }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public FrameworkElement SecondarySettings { get; private set; }
+        internal void SetSecondarySettings(FrameworkElement settings)
+        {
+            SecondarySettings = settings;
+            NotifyPropertyChanged("SecondarySettings");
+        }
+    }
+
+    public sealed class AccountRow : AccountCard
     {
         public static readonly TimeSpan UsageMaxAge = TimeSpan.FromMinutes(1);
         public Account Account { get; set; }
@@ -88,7 +105,6 @@ namespace CodexAccountSwitcher
         }
         public Brush AvailabilityBrush
         { get { return Availability == UsageAvailability.Available ? RosterTheme.Primary : Availability == UsageAvailability.Exhausted ? RosterTheme.Warning : RosterTheme.Muted; } }
-        public event PropertyChangedEventHandler PropertyChanged;
         public bool FiveHourAvailable { get { return Usage != null && Usage.FiveHour != null && Usage.FiveHour.RemainingPercent.HasValue; } }
         public bool WeeklyAvailable { get { return Usage != null && Usage.Weekly != null && Usage.Weekly.RemainingPercent.HasValue; } }
         public double FiveHourValue { get { return FiveHourAvailable ? Usage.FiveHour.RemainingPercent.Value : 0; } }
@@ -109,7 +125,7 @@ namespace CodexAccountSwitcher
             bool stale = Usage == null || IsUsageRefreshing || Expired;
             if (Lines != null && Lines.Any(line => line.Stale != stale))
                 Lines = Lines.Select(line => line.WithStale(stale)).ToArray();
-            var handler = PropertyChanged; if (handler != null) handler(this, new PropertyChangedEventArgs(null));
+            NotifyPropertyChanged(null);
         }
         public QuotaLine[] Lines { get; private set; }
         internal Action<QuotaLine> PrepareLine;
@@ -221,7 +237,7 @@ namespace CodexAccountSwitcher
             });
             Click("CaptionCloseButton", delegate { SystemCommands.CloseWindow(Window); });
             Window.Height = Math.Min(Window.Height, Math.Max(Window.MinHeight, SystemParameters.WorkArea.Height - 24));
-            List.SelectionChanged += delegate { UpdateButtons(); };
+            List.SelectionChanged += (sender, e) => { if (e.OriginalSource == List) UpdateButtons(); };
             Click("UsageButton", async delegate {
                 await Task.WhenAll(RunManual(async delegate { Refresh(); await RefreshUsage(); }),
                     UpdateQuotaPage(true), RefreshBudget());
@@ -1067,6 +1083,7 @@ namespace CodexAccountSwitcher
         {
             if (vault == null) return;
             string selectedId = Selected == null ? null : Selected.Id;
+            string previousId = current == null ? null : current.Id;
             currentRaw = Files.ReadAuth(Path.Combine(home, "auth.json"));
             current = currentRaw == null ? null : Account.Parse(currentRaw);
             // Only synchronize profiles already explicitly saved by the user.
@@ -1075,7 +1092,10 @@ namespace CodexAccountSwitcher
             { vault.Upsert(currentRaw, null); vault.Save(); }
             Element<TextBlock>("CurrentName").Text = current == null ? "尚未登入或使用其他儲存方式" : current.Email;
             Element<TextBlock>("CurrentDetail").Text = current == null ? "可先使用「新增帳號」完成登入。" : current.Plan.ToUpperInvariant() + "  ·  本機快取；實際登入狀態請在 Codex 確認";
+            bool loginChanged = previousId != (current == null ? null : current.Id);
+            if (loginChanged) secondaryAccountId = null;
             RebuildRows(vault.Data.Accounts, selectedId);
+            if (loginChanged && (routingData != null || routingBusy)) RefreshRouting();
         }
         internal void RebuildRows(IEnumerable<Account> accounts, string selectedId)
         {
@@ -1090,7 +1110,13 @@ namespace CodexAccountSwitcher
                 row.Notify();
                 return row;
             }).ToList();
-            List.ItemsSource = rows;
+            if (!previousRows.SequenceEqual(rows))
+            {
+                if (secondaryCard is AccountRow) DetachSecondarySettings();
+                List.ItemsSource = rows;
+            }
+            PlaceSecondarySettings();
+            if (routingData != null) BindRoutingProfiles(routingData);
             List.SelectedItem = rows.FirstOrDefault(r => r.Account.Id == selectedId) ?? rows.FirstOrDefault(r => current == null || r.Account.Id != current.Id) ?? rows.FirstOrDefault();
             Element<TextBlock>("AccountCount").Text = rows.Count + " 個已儲存帳號";
             Element<StackPanel>("EmptyState").Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1106,8 +1132,7 @@ namespace CodexAccountSwitcher
                 int index = List.SelectedIndex, next = index + direction;
                 if (next < 0 || next >= rows.Count) return;
                 var row = rows[index]; rows.RemoveAt(index); rows.Insert(next, row);
-                for (int i = 0; i < rows.Count; i++) { rows[i].Priority = i + 1; rows[i].Notify(); }
-                List.ItemsSource = rows; List.SelectedItem = row;
+                RebuildRows(rows.Select(r => r.Account), id);
             }
             else
             {
@@ -1331,13 +1356,14 @@ namespace CodexAccountSwitcher
             var workRow = new AccountRow { Account = work, PrepareLine = ApplyReset, Priority = 2, Status = "已儲存" };
             workRow.SetUsage(new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 90, ResetsAt = DateTimeOffset.UtcNow.AddDays(4) }, FetchedAt = DateTimeOffset.UtcNow });
             List.ItemsSource = new[] { currentRow, workRow };
+            ExampleBudget(current, work);
             List.SelectedIndex = 1;
             Element<TextBlock>("AccountCount").Text = "2 個已儲存帳號";
             Element<StackPanel>("EmptyState").Visibility = Visibility.Collapsed;
             Status("介面預覽：此畫面使用示範帳號。實際帳號會在開啟工具後讀取。");
             UpdateButtons();
         }
-        public void Render(string output, bool waiting = false)
+        public void Render(string output, bool waiting = false, bool routing = false, bool? secondaryLimit = null)
         {
             if (waiting)
             {
@@ -1349,7 +1375,20 @@ namespace CodexAccountSwitcher
                 foreach (string name in new[] { "AddButton", "SaveButton", "UsageButton", "RenameButton", "RemoveButton", "SwitchButton", "RestoreButton", "OpenAppButton", "MoveUpButton", "MoveDownButton", "SelectPriorityButton" }) Element<Button>(name).IsEnabled = false;
                 Element<StackPanel>("ProgressActions").Visibility = Visibility.Visible;
             }
+            if (demo && secondaryLimit.HasValue)
+            {
+                budgetLimit.IsChecked = secondaryLimit;
+                budgetLimit.IsEnabled = true;
+                budgetLimitNote.Text = "切換後立即儲存（示範）";
+            }
             Window.Show(); Window.UpdateLayout();
+            if (routing) ScrollToSection(Element<Grid>("RoutingSection"));
+            if (demo && secondaryLimit.HasValue)
+            {
+                var card = (ListBoxItem)List.ItemContainerGenerator.ContainerFromItem(secondaryCard);
+                ScrollToSection(card.ActualHeight <= Element<ScrollViewer>("AccountsScroll").ViewportHeight ? (FrameworkElement)card : secondarySettings);
+            }
+            Window.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)Window.ActualWidth, (int)Window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(Window);
             var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(bitmap));
@@ -1426,7 +1465,9 @@ namespace CodexAccountSwitcher
             if (args.Length == 1 && args[0] == "--primary-budget-quota") return BridgeQuotaReader.PrintPrimary(true);
             if (args.Length == 1 && args[0] == "--primary-quota") return BridgeQuotaReader.PrintPrimary();
             if (args.Length == 2 && args[0] == "--preview-routing")
-            { var app = new Application(); var view = new MainView(true); view.ShowRoutingPage(); view.Render(args[1]); return 0; }
+            { var app = new Application(); new MainView(true).Render(args[1], routing: true); return 0; }
+            if (args.Length == 2 && (args[0] == "--preview-secondary-on" || args[0] == "--preview-secondary-off"))
+            { var app = new Application(); new MainView(true).Render(args[1], secondaryLimit: args[0] == "--preview-secondary-on"); return 0; }
             if (args.Length == 2 && args[0] == "--preview-budget")
             {
                 var app = new Application();

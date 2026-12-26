@@ -56,7 +56,7 @@ namespace CodexAccountSwitcher
         public Brush Color { get { return Stale || !Known ? RosterTheme.Muted : BarValue <= 15 ? RosterTheme.Warning : RosterTheme.Primary; } }
     }
 
-    public sealed class QuotaCard
+    public sealed class QuotaCard : AccountCard
     {
         public string Agent { get; set; }
         public string Provider { get; set; }
@@ -198,28 +198,18 @@ namespace CodexAccountSwitcher
             catch (ArgumentException) { }
             finally { managingProvider = false; UpdateButtons(); }
             if (closing) return;
-            if (Element<Grid>("AccountsPage").Visibility == Visibility.Visible)
-            {
-                savedTimer.Start();
-                quotaTimer.Start();
-                await UpdateQuotaPage(true);
-                if (String.IsNullOrEmpty(result)) status.Text += " 操作未完成，請確認代理設定與 CLI。";
-            }
-            else if (!routingBusy) await LoadRouting(true);
+            savedTimer.Start();
+            quotaTimer.Start();
+            RefreshRouting();
+            await UpdateQuotaPage(true);
+            if (String.IsNullOrEmpty(result)) status.Text += " 操作未完成，請確認代理設定與 CLI。";
         }
 
         internal async void ShowQuotaPage()
         {
-            Element<Grid>("AccountsPage").Visibility = Visibility.Visible;
-            Element<Grid>("RoutingPage").Visibility = Visibility.Collapsed;
-            foreach (var name in new[] { "AccountsNav", "RoutingNav" })
-            {
-                var button = Element<Button>(name);
-                bool selected = name == "AccountsNav";
-                button.Background = selected ? RosterTheme.Primary : Brushes.Transparent;
-                button.Foreground = selected ? Brushes.White : RosterTheme.Ink;
-            }
+            Element<ScrollViewer>("AccountsScroll").ScrollToTop();
             if (!demo) { savedTimer.Start(); quotaTimer.Start(); }
+            if (routingData == null) RefreshRouting();
             await UpdateQuotaPage(false);
         }
 

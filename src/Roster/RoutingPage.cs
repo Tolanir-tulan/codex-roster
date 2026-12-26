@@ -128,6 +128,9 @@ namespace CodexAccountSwitcher
         private readonly List<RoutingRule> routingRules = new List<RoutingRule>();
         private StackPanel routingRows;
         private readonly StackPanel routingDefaults = new StackPanel(), routingDetails = new StackPanel();
+        private Border secondarySettings;
+        private AccountCard secondaryCard;
+        private string secondaryAccountId;
         private Grid codexFields;
         private CheckBox budgetLimit;
         private TextBlock budgetLimitNote;
@@ -143,7 +146,7 @@ namespace CodexAccountSwitcher
         private readonly Dictionary<RoutingRule, string> invalidPercent = new Dictionary<RoutingRule, string>();
         private readonly Dictionary<RoutingRule, TextBox> percentBoxes = new Dictionary<RoutingRule, TextBox>();
         private Button routingSave, routingAdd, addClaude, loginClaude;
-        private bool routingBusy, routingDirty;
+        private bool routingBusy, routingDirty, routingRefreshPending;
         private const string AutoModel = "automatic";
         private ComboBox codexModel, codexEffort;
         private TextBlock codexModelNote;
@@ -160,7 +163,7 @@ namespace CodexAccountSwitcher
 
         private void MarkRoutingChanged()
         {
-            if (routingBusy || routingData == null || demo) return;
+            if (routingBusy || routingData == null) return;
             routingDirty = true;
             routingStatus.Text = "有尚未儲存的變更";
         }
@@ -224,16 +227,12 @@ namespace CodexAccountSwitcher
         private void InitializeRoutingPage()
         {
             InitializeBridgeTasks();
-            Click("RoutingNav", delegate { ShowRoutingPage(); });
-            Click("ProfileRolesButton", delegate { ShowRoutingPage(); });
+            Click("ProfileRolesButton", delegate { ScrollToSection(Element<Grid>("RoutingSection")); });
             routingStatus = Element<TextBlock>("RoutingStatus");
             routingSave = Element<Button>("RoutingSave");
             routingSave.Click += async delegate { await SaveRouting(); };
             refreshRouting = Element<Button>("RoutingRefresh");
-            refreshRouting.Click += async delegate {
-                RefreshBridgeTasks();
-                if (!routingBusy) await Task.WhenAll(UpdateBudgetLimit(), LoadRouting(true));
-            };
+            refreshRouting.Click += delegate { RefreshRouting(); };
             var content = Element<StackPanel>("RoutingContent");
             var defaults = routingDefaults;
             content.Children.Add(RoutingCard(defaults));
@@ -251,7 +250,7 @@ namespace CodexAccountSwitcher
             var image = Field("預設圖片模型", routingImage);
             image.Margin = new Thickness(0, 14, 0, 0);
             defaults.Children.Add(image);
-            InitializeCodexModels(content);
+            InitializeCodexModels();
 
             var panel = routingDetails;
             content.Children.Add(panel);
@@ -373,7 +372,7 @@ namespace CodexAccountSwitcher
             };
 
             if (demo) return;
-            var page = Element<Grid>("RoutingPage");
+            var page = Element<StackPanel>("BridgeTaskPanel");
             Action sync = () => SetTaskPolling(page.IsLoaded && page.IsVisible && !closing &&
                 Window.WindowState != WindowState.Minimized);
             taskTimer.Tick += delegate { RefreshBridgeTasks(); };
@@ -490,21 +489,26 @@ namespace CodexAccountSwitcher
                 (String.IsNullOrEmpty(task.error_summary) ? "" : "\n錯誤　" + task.error_summary);
         }
 
-        private void InitializeCodexModels(StackPanel panel)
+        private void InitializeCodexModels()
         {
             var body = new StackPanel();
-            panel.Children.Add(RoutingCard(body));
-            body.Children.Add(Caption("副 Codex 文字任務設定", 16, true));
+            secondarySettings = new Border { Child = body, BorderBrush = RosterTheme.SoftGold, BorderThickness = new Thickness(0, 1, 0, 0),
+                Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(0, 12, 0, 0), Background = Brushes.Transparent };
+            // Keep clicks on labels and padding inside the editor from selecting the ListBoxItem.
+            secondarySettings.MouseLeftButtonDown += (sender, e) => e.Handled = true;
+            var saveLink = new Button { Content = "前往儲存設定 ↓", Padding = new Thickness(10, 5, 10, 5),
+                Foreground = RosterTheme.Primary, FontSize = 13 };
+            saveLink.Click += delegate { ScrollToSection(Element<Grid>("RoutingSection")); };
+            body.Children.Add(WithAction(Caption("副 Codex 文字任務設定", 16, true), saveLink));
             const string help = "只控制 Roster 在剩餘額度降至預留量時自動暫停副 Codex。平台額度限制仍有效。";
-            budgetLimit = new CheckBox { Name = "BudgetLimit", Content = "啟用用量限制", IsChecked = true, IsEnabled = false,
+            budgetLimit = new CheckBox { Name = "BudgetLimit", Content = "啟用用量限制", IsChecked = demo ? true : (bool?)null, IsEnabled = false,
                 Foreground = RosterTheme.Ink, FontWeight = FontWeights.SemiBold, Cursor = System.Windows.Input.Cursors.Hand,
-                VerticalAlignment = VerticalAlignment.Center, Opacity = 0.6 };
-            budgetLimit.IsEnabledChanged += delegate { budgetLimit.Opacity = budgetLimit.IsEnabled ? 1 : 0.6; };
+                VerticalAlignment = VerticalAlignment.Center, Style = (Style)Window.FindResource("BudgetLimitSwitch") };
             System.Windows.Automation.AutomationProperties.SetHelpText(budgetLimit, help);
             budgetLimit.Click += async delegate { await UpdateBudgetLimit(budgetLimit.IsChecked); };
             budgetLimitNote = Caption(demo ? "示範模式，無法儲存。" : "正在讀取…");
             budgetLimitNote.Margin = new Thickness(12, 0, 0, 0);
-            var limitRow = new DockPanel { Margin = new Thickness(0, 12, 0, 4) };
+            var limitRow = new DockPanel { Margin = new Thickness(-6, 6, 0, 4) };
             limitRow.Children.Add(budgetLimit);
             limitRow.Children.Add(budgetLimitNote);
             body.Children.Add(limitRow);
@@ -524,6 +528,40 @@ namespace CodexAccountSwitcher
                 CodexSelectionChanged();
             };
             codexEffort.SelectionChanged += delegate { if (!bindingCodex) CodexSelectionChanged(); };
+            PlaceSecondarySettings();
+        }
+
+        private void SetCodexRoles(string primary, string secondary)
+        {
+            if (String.IsNullOrEmpty(primary) && current != null) primary = current.Id;
+            secondaryAccountId = String.Equals(primary, secondary, StringComparison.OrdinalIgnoreCase) ? null : secondary;
+            PlaceSecondarySettings();
+        }
+
+        private void DetachSecondarySettings()
+        {
+            if (secondaryCard != null) secondaryCard.SetSecondarySettings(null);
+            secondaryCard = null;
+        }
+
+        private void PlaceSecondarySettings()
+        {
+            AccountCard card = null;
+            if (!String.IsNullOrEmpty(secondaryAccountId))
+            {
+                card = List.Items.Cast<AccountRow>().FirstOrDefault(r => !r.Account.PendingLogin &&
+                    String.Equals(r.Account.Id, secondaryAccountId, StringComparison.OrdinalIgnoreCase));
+                if (card == null)
+                    card = quotaCards.FirstOrDefault(c => c.Provider == "codex" && !c.Disabled && !c.SignedOut && !c.Uncertain &&
+                        String.Equals(c.Identity, secondaryAccountId, StringComparison.OrdinalIgnoreCase));
+            }
+            // Release the old presenter before moving the same editor, including its unsaved selections.
+            if (secondaryCard != card) DetachSecondarySettings();
+            Element<ContentPresenter>("SecondaryFallbackContent").Content = card == null ? secondarySettings : null;
+            Element<Border>("SecondaryFallback").Visibility = card == null ? Visibility.Visible : Visibility.Collapsed;
+            if (card == null || card == secondaryCard) return;
+            secondaryCard = card;
+            card.SetSecondarySettings(secondarySettings);
         }
 
         private async Task UpdateBudgetLimit(bool? requested = null)
@@ -556,7 +594,7 @@ namespace CodexAccountSwitcher
             finally
             {
                 budgetLimitBusy = false;
-                budgetLimit.IsChecked = budgetLimitEnabled ?? true;
+                budgetLimit.IsChecked = budgetLimitEnabled;
                 budgetLimit.IsEnabled = confirmed || (saving && budgetLimitEnabled.HasValue);
                 if (!confirmed && !budgetLifetime.IsCancellationRequested)
                 {
@@ -724,40 +762,52 @@ namespace CodexAccountSwitcher
             UpdateModelLabel();
         }
 
-        internal async void ShowRoutingPage()
+        private void ScrollToSection(FrameworkElement section)
         {
-            StopQuotaPage();
-            Element<Grid>("AccountsPage").Visibility = Visibility.Collapsed;
-            Element<Grid>("RoutingPage").Visibility = Visibility.Visible;
-            foreach (string name in new[] { "AccountsNav", "RoutingNav" })
-            {
-                var b = Element<Button>(name); bool selected = name == "RoutingNav";
-                b.Background = selected ? RosterTheme.Primary : Brushes.Transparent;
-                b.Foreground = selected ? Brushes.White : RosterTheme.Ink;
-            }
-            if (!routingBusy) await Task.WhenAll(UpdateBudgetLimit(), LoadRouting(routingData != null));
-            else await UpdateBudgetLimit();
+            var scroll = Element<ScrollViewer>("AccountsScroll");
+            scroll.ScrollToVerticalOffset(section.TranslatePoint(new Point(), (UIElement)scroll.Content).Y);
         }
 
-        private static RoutingResponse DemoRouting()
+        private async void RefreshRouting()
         {
-            return new RoutingResponse { ImageOptions = new[] { new RoutingOption { Id = "primary:image", Name = RoutingOption.GptImage, Available = true }, new RoutingOption { Id = "antigravity:image", Name = RoutingOption.Nano, Available = true } },
+            if (routingBusy) { routingRefreshPending = true; return; }
+            RefreshBridgeTasks();
+            await Task.WhenAll(UpdateBudgetLimit(), LoadRouting(routingData != null));
+        }
+
+        private RoutingResponse DemoRouting()
+        {
+            return new RoutingResponse { EffectivePrimary = budgetAccounts.Where(a => a.Role == "primary").Select(a => a.Account).FirstOrDefault(),
+                EffectiveSecondary = budgetAccounts.Where(a => a.Role == "secondary").Select(a => a.Account).FirstOrDefault(),
+                ImageOptions = new[] { new RoutingOption { Id = "primary:image", Name = RoutingOption.GptImage, Available = true }, new RoutingOption { Id = "antigravity:image", Name = RoutingOption.Nano, Available = true } },
                 Sources = new[] { new RoutingOption { Id = "antigravity:gpt", Name = "Antigravity GPT", Available = false, Note = "共用額度剩餘 100%，目前模型清單沒有可指定的 GPT。" }, new RoutingOption { Id = "primary:gpt", Name = "主 Codex", Available = true } },
                 Settings = new RoutingSettings { Image = "primary:image", Rules = new[] { new RoutingRule { Enabled = true, Source = "antigravity:gpt", Window = "minimum", Operator = ">", Percent = 0, Target = "antigravity:gpt" } } }, Decision = "第 1 條目標不可用，由主 Codex 處理（示範資料）" };
         }
-        private void BindRouting(RoutingResponse data)
+        private void BindRouting(RoutingResponse data, bool preserveEdits = false)
         {
+            // Effective* identifies the automatic homes. Saved role overrides take precedence over
+            // those defaults, and a pending change in either selector must not move the editor.
+            if (!routingRefreshPending && String.IsNullOrEmpty(data.Error))
+                SetCodexRoles(String.IsNullOrEmpty(data.Settings.PrimaryProfile) ? data.EffectivePrimary : data.Settings.PrimaryProfile,
+                    String.IsNullOrEmpty(data.Settings.SecondaryProfile) ? data.EffectiveSecondary : data.Settings.SecondaryProfile);
             routingData = data;
             addClaude.Visibility = demo || data.Sources.Any(o => o.TargetOnly && o.Id.StartsWith("claude:", StringComparison.Ordinal)) ? Visibility.Collapsed : Visibility.Visible;
             loginClaude.Visibility = !demo && data.Sources.Any(o => o.TargetOnly && o.Id == "claude:sonnet" && o.CanLogin)
                 ? Visibility.Visible : Visibility.Collapsed;
-            routingProfileChanging = true; routingPrimary.SelectedIndex = -1; routingSecondary.SelectedIndex = -1; routingProfileChanging = false;
+            if (!preserveEdits)
+            {
+                routingProfileChanging = true; routingPrimary.SelectedIndex = -1; routingSecondary.SelectedIndex = -1; routingProfileChanging = false;
+            }
             BindRoutingProfiles(data);
-            routingRules.Clear();
-            routingRules.AddRange(data.Settings.Rules);
+            if (!preserveEdits)
+            {
+                routingRules.Clear();
+                routingRules.AddRange(data.Settings.Rules);
+            }
+            var image = preserveEdits ? routingImage.SelectedValue : data.Settings.Image;
             routingImage.ItemsSource = data.ImageOptions;
             routingImage.SelectedValuePath = "Id";
-            routingImage.SelectedValue = data.Settings.Image;
+            routingImage.SelectedValue = image;
             BindModels(data);
             routingDecision.Text = "目前分派（已儲存）　" + (data.Decision ?? "尚無結果");
             expandedRules.RemoveWhere(rule => !routingRules.Contains(rule));
@@ -829,6 +879,11 @@ namespace CodexAccountSwitcher
             // The role limit is independent of the account, model catalogue and rule drafts.
             routingDefaults.IsEnabled = codexFields.IsEnabled = routingDetails.IsEnabled = refreshRouting.IsEnabled = !busy;
             routingSave.IsEnabled = !busy && routingData != null;
+            if (!busy && routingRefreshPending && !budgetLifetime.IsCancellationRequested)
+            {
+                routingRefreshPending = false;
+                RefreshRouting();
+            }
         }
 
         private async Task LoadRouting(bool preserveEdits = false)
@@ -843,14 +898,7 @@ namespace CodexAccountSwitcher
                 var data = String.IsNullOrEmpty(raw) ? null : Json.Decode<RoutingResponse>(raw);
                 if (data == null || data.Settings == null || data.ImageOptions == null || data.Sources == null || data.Settings.Rules == null || data.Settings.Rules.Length > 32)
                 { routingStatus.Text = data != null && !String.IsNullOrEmpty(data.Error) ? data.Error : "無法讀取模型與規則，請確認 AI Bridge 已安裝。"; return; }
-                if (preserveEdits && routingData != null)
-                {
-                    data.Settings.Rules = routingRules.ToArray();
-                    data.Settings.Image = routingImage.SelectedValue as string;
-                    data.Settings.PrimaryProfile = routingPrimary.SelectedValue as string;
-                    data.Settings.SecondaryProfile = routingSecondary.SelectedValue as string;
-                }
-                BindRouting(data);
+                BindRouting(data, preserveEdits && routingDirty);
                 routingStatus.Text = !String.IsNullOrEmpty(data.Error) ? data.Error : demo ? "示範模式，變更不會寫入設定。" :
                     routingDirty || codexDirty ? "有尚未儲存的變更" : "已載入設定";
             }
@@ -1045,7 +1093,7 @@ namespace CodexAccountSwitcher
                 }
                 if (changedProfile)
                 {
-                    await LoadCodexModels();
+                    await Task.WhenAll(RefreshAfterBudgetEdit(false), LoadCodexModels(), LoadResetSnapshot(budgetLifetime.Token));
                     if (codexDirty) { routingStatus.Text = "帳號與規則已儲存。請確認新帳號的模型與強度後再儲存。"; return; }
                 }
                 if (codexDirty && !await SaveCodexModels())

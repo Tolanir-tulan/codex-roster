@@ -142,10 +142,10 @@ namespace CodexAccountSwitcher
                 Element<TextBlock>("BudgetStatus").Text = enabled ? "尚無副帳號預算狀態。" : LimitOffStatus;
         }
 
-        private async Task RefreshAfterBudgetEdit()
+        private async Task RefreshAfterBudgetEdit(bool present = true)
         {
             budgetRevision++;
-            PresentBudget();
+            if (present) PresentBudget();
             if (budgetBusy) budgetWakeCommand = budgetWakeCommand ?? "budget-status";
             else await RefreshBudget();
         }
@@ -169,7 +169,9 @@ namespace CodexAccountSwitcher
                 }
                 budgetActiveDay = response.Day;
                 budgetAccounts = response.Accounts.Where(a => a != null && a.Day == budgetActiveDay).ToArray();
+                var primary = budgetAccounts.FirstOrDefault(a => a.Role == "primary");
                 var secondary = budgetAccounts.FirstOrDefault(a => a.Role == "secondary");
+                SetCodexRoles(primary == null ? null : primary.Account, secondary == null ? null : secondary.Account);
                 if (secondary != null && !budgetLimitBusy)
                 {
                     budgetLimitEnabled = secondary.LimitEnabled;
@@ -207,14 +209,13 @@ namespace CodexAccountSwitcher
             }
         }
 
-        private void ExampleBudget()
+        private void ExampleBudget(Account primary, Account secondary)
         {
-            var ids = List.Items.Cast<AccountRow>().Select(r => r.Account.Id).ToArray();
             var now = DateTimeOffset.Now;
             budgetAccounts = new[] {
-                new BudgetAccount { Account = ids[0], Role = "primary", ApiRemaining = 60, HasFiveHour = true,
+                new BudgetAccount { Account = primary.Id, Role = "primary", ApiRemaining = 60, HasFiveHour = true,
                     Fresh = true, ResetSource = "system", EffectiveReset = now.AddDays(6).ToString("o"), ReportedReset = now.AddDays(6).ToString("o") },
-                new BudgetAccount { Account = ids[1], Role = "secondary", ApiRemaining = 90, HasFiveHour = false,
+                new BudgetAccount { Account = secondary.Id, Role = "secondary", ApiRemaining = 90, HasFiveHour = false,
                     Fresh = true, ResetSource = "manual", EffectiveReset = now.AddDays(3).ToString("o"), ReportedReset = now.AddDays(4).ToString("o"),
                     ReserveDays = 3, DailyAvailable = 54 }
             };
@@ -268,6 +269,7 @@ namespace CodexAccountSwitcher
 
         private void SetResetSnapshot(ResetSnapshot snapshot)
         {
+            if (snapshot != resetSnapshot) SetCodexRoles(snapshot.Primary, snapshot.Secondary);
             resetSnapshot = snapshot;
             resetExpiry.Stop();
             var now = DateTimeOffset.UtcNow;
@@ -293,19 +295,21 @@ namespace CodexAccountSwitcher
             if (demo)
             {
                 if (resetSnapshot != null) return;
-                ExampleBudget();
-                SetResetSnapshot(new ResetSnapshot { Ok = true, Primary = budgetAccounts[0].Account, Secondary = budgetAccounts[1].Account,
-                    Resets = new[] { new ManualReset { Owner = budgetAccounts[1].Account, Pool = "codex", Window = "weekly",
-                        ResetAt = budgetAccounts[1].EffectiveReset } } });
+                var primary = budgetAccounts.Single(a => a.Role == "primary");
+                var secondary = budgetAccounts.Single(a => a.Role == "secondary");
+                SetResetSnapshot(new ResetSnapshot { Ok = true, Primary = primary.Account, Secondary = secondary.Account,
+                    Resets = new[] { new ManualReset { Owner = secondary.Account, Pool = "codex", Window = "weekly",
+                        ResetAt = secondary.EffectiveReset } } });
                 return;
             }
             var previous = resetSnapshot;
+            int revision = budgetRevision;
             try
             {
                 var raw = await BridgeQuotaReader.RoutingAsync("quota-resets", null, token);
                 token.ThrowIfCancellationRequested();
                 var snapshot = String.IsNullOrEmpty(raw) ? null : Json.Decode<ResetSnapshot>(raw);
-                if (snapshot != null && snapshot.Ok && snapshot.Resets != null && resetSnapshot == previous)
+                if (snapshot != null && snapshot.Ok && snapshot.Resets != null && resetSnapshot == previous && revision == budgetRevision)
                     SetResetSnapshot(snapshot);
             }
             catch (OperationCanceledException) { throw; }
@@ -327,6 +331,7 @@ namespace CodexAccountSwitcher
         {
             foreach (AccountRow row in List.Items)
                 if (row.Usage != null) row.UpdateLines();
+            if (secondaryCard is QuotaCard) DetachSecondarySettings();
             quotaCards = items.ToArray();
             foreach (var card in quotaCards)
                 foreach (var line in card.Lines)
@@ -335,6 +340,7 @@ namespace CodexAccountSwitcher
                     ApplyReset(line);
                 }
             Element<ItemsControl>("QuotaCards").ItemsSource = quotaCards;
+            PlaceSecondarySettings();
         }
 
         private void RenderBudgetEditors()

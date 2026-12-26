@@ -14,7 +14,8 @@ namespace CodexAccountSwitcher
 {
     public static class AccountUiTests
     {
-        private static void Check(bool condition) { if (!condition) throw new Exception("Account UI assertion failed."); }
+        private static void Check(bool condition, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+        { if (!condition) throw new Exception("Account UI assertion failed at line " + line); }
         private static Button Button(MainView view, string name) { return (Button)view.Window.FindName(name); }
         private static void Click(MainView view, string name)
         {
@@ -31,6 +32,32 @@ namespace CodexAccountSwitcher
         {
             Check(box.IsEnabled);
             typeof(CheckBox).GetMethod("OnClick", PrivateInstance).Invoke(box, null);
+        }
+        private static void CheckLimitSwitch(CheckBox box, bool enabled)
+        {
+            box.UpdateLayout();
+            var state = (TextBlock)box.Template.FindName("State", box);
+            var track = (Border)box.Template.FindName("Track", box);
+            var thumb = (System.Windows.Shapes.Ellipse)box.Template.FindName("Thumb", box);
+            Check(box.IsChecked == enabled && state.Text == (enabled ? "已開啟" : "已關閉"));
+            Check(track.Background == (enabled ? RosterTheme.Primary : RosterTheme.Surface));
+            Check(thumb.Fill != track.Background && thumb.ActualWidth == thumb.ActualHeight && thumb.ActualWidth > 0);
+            double center = thumb.TranslatePoint(new Point(thumb.ActualWidth / 2, 0), track).X;
+            Check(enabled ? center > track.ActualWidth / 2 : center < track.ActualWidth / 2);
+        }
+        private static void CheckSettingsHost(MainView view, AccountCard expected)
+        {
+            view.Window.UpdateLayout();
+            var box = Field<CheckBox>(view, "budgetLimit");
+            var fallback = (Border)view.Window.FindName("SecondaryFallback");
+            var list = (ItemsControl)view.Window.FindName(expected is QuotaCard ? "QuotaCards" : "AccountList");
+            var host = expected == null ? (FrameworkElement)fallback : (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(expected);
+            Check(fallback.IsVisible == (expected == null) && host.IsVisible);
+            Check(Descendants<TextBlock>(view.Window).Count(t => t.Text == "副 Codex 文字任務設定") == 1);
+            Check(Descendants<CheckBox>(view.Window).Single(c => c.Name == "BudgetLimit") == box);
+            Check(host.IsAncestorOf(box) && host.IsAncestorOf(Field<TextBlock>(view, "budgetLimitNote")));
+            Check(host.IsAncestorOf(Field<ComboBox>(view, "codexModel")) && host.IsAncestorOf(Field<ComboBox>(view, "codexEffort")));
+            Check(host.IsAncestorOf(Field<TextBlock>(view, "codexModelNote")));
         }
         private static IEnumerable<Button> Buttons(DependencyObject node)
         {
@@ -184,13 +211,13 @@ namespace CodexAccountSwitcher
                 }
                 finally { view.Window.Close(); }
             });
-            test("Routing demo keeps navigation and rule edits isolated", delegate
+            test("The accounts page loads routing on entry and keeps rule drafts across in-page navigation", delegate
             {
                 var view = new MainView(true);
                 try
                 {
-                    Click(view, "RoutingNav");
-                    Check(((Grid)view.Window.FindName("RoutingPage")).Visibility == Visibility.Visible);
+                    Check(view.Window.FindName("RoutingNav") == null && view.Window.FindName("RoutingPage") == null);
+                    Check(((Grid)view.Window.FindName("RoutingSection")).Visibility == Visibility.Visible);
                     Check(view.Window.FindName("QuotaPage") == null && view.Window.FindName("QuotaNav") == null);
                     var flags = BindingFlags.Instance | BindingFlags.NonPublic;
                     var rules = (System.Collections.Generic.List<RoutingRule>)typeof(MainView).GetField("routingRules", flags).GetValue(view);
@@ -210,10 +237,155 @@ namespace CodexAccountSwitcher
                     save.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                     Check(((TextBlock)typeof(MainView).GetField("routingStatus", flags).GetValue(view)).Text.Contains("未寫入"));
                     view.ShowQuotaPage();
-                    Click(view, "RoutingNav");
+                    Click(view, "ProfileRolesButton");
                     Check(rules.Count == 2);
                     Click(view, "AccountsNav");
-                    Check(((Grid)view.Window.FindName("RoutingPage")).Visibility == Visibility.Collapsed);
+                    Check(((Grid)view.Window.FindName("RoutingSection")).Visibility == Visibility.Visible);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("One secondary editor follows saved role IDs through reorder, account replacement, drafts and missing roles", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    view.Window.ShowInTaskbar = view.Window.ShowActivated = false;
+                    view.Window.Opacity = 0;
+                    view.Window.Show();
+                    var list = (ListBox)view.Window.FindName("AccountList");
+                    var primary = (AccountRow)list.Items[0];
+                    var secondary = (AccountRow)list.Items[1];
+                    CheckSettingsHost(view, secondary);
+                    Click(view, "MoveUpButton");
+                    Check(secondary.Priority == 1);
+                    CheckSettingsHost(view, secondary);
+                    Click(view, "UsageButton");
+                    Click(view, "RoutingRefresh");
+                    CheckSettingsHost(view, secondary);
+                    var replacement = Account.Parse(SelfTests.Auth("work", "workspace-team", "work@example.com", "business", "rotated"));
+                    var third = Account.Parse(SelfTests.Auth("third", "workspace-team", "work@example.com", "business", "third"));
+                    view.RebuildRows(new[] { third, primary.Account, replacement }, primary.Account.Id);
+                    var rotated = (AccountRow)list.Items[2];
+                    Check(rotated != secondary && rotated.Account.Id == secondary.Account.Id);
+                    CheckSettingsHost(view, rotated);
+                    Field<ComboBox>(view, "routingSecondary").SelectedValue = third.Id;
+                    Click(view, "RoutingRefresh");
+                    Check((string)Field<ComboBox>(view, "routingSecondary").SelectedValue == third.Id);
+                    CheckSettingsHost(view, rotated);
+                    var data = Field<RoutingResponse>(view, "routingData");
+                    Check(String.IsNullOrEmpty(data.Settings.SecondaryProfile));
+                    data.Settings.SecondaryProfile = third.Id;
+                    var bind = typeof(MainView).GetMethod("BindRouting", PrivateInstance);
+                    bind.Invoke(view, new object[] { data, false });
+                    CheckSettingsHost(view, (AccountRow)list.Items[0]);
+                    third.PendingLogin = true;
+                    view.RebuildRows(new[] { third, primary.Account, replacement }, primary.Account.Id);
+                    CheckSettingsHost(view, null);
+                    data.Settings.SecondaryProfile = primary.Account.Id;
+                    bind.Invoke(view, new object[] { data, false });
+                    CheckSettingsHost(view, null);
+                    data.Settings.SecondaryProfile = "";
+                    bind.Invoke(view, new object[] { data, false });
+                    CheckSettingsHost(view, rotated);
+                    third.PendingLogin = false;
+                    var role = new BudgetAccount { Day = "today", Role = "secondary", Account = third.Id, LimitEnabled = false };
+                    view.BudgetRequest = (command, input, token) => Task.FromResult(Json.Encode(new { Day = "today", Accounts = new[] {
+                        new BudgetAccount { Day = "today", Role = "primary", Account = primary.Account.Id }, role } }));
+                    Click(view, "UsageButton");
+                    CheckSettingsHost(view, (AccountRow)list.Items[0]);
+                    CheckLimitSwitch(Field<CheckBox>(view, "budgetLimit"), false);
+                    role.Account = primary.Account.Id;
+                    Click(view, "UsageButton");
+                    CheckSettingsHost(view, null);
+                    role.Account = replacement.Id;
+                    Click(view, "UsageButton");
+                    CheckSettingsHost(view, rotated);
+                    view.RebuildRows(new[] { primary.Account }, primary.Account.Id);
+                    CheckSettingsHost(view, null);
+                    var extra = new QuotaCard { Provider = "codex", Identity = replacement.Id, Lines = new QuotaLine[0] };
+                    var wrong = new QuotaCard { Provider = "codex", Agent = "codex-secondary", Identity = primary.Account.Id, Lines = new QuotaLine[0] };
+                    view.UpdateQuotaPage(true, token => Task.FromResult(new[] { wrong, extra })).GetAwaiter().GetResult();
+                    CheckSettingsHost(view, extra);
+                    view.RebuildRows(new[] { replacement, primary.Account }, primary.Account.Id);
+                    CheckSettingsHost(view, (AccountRow)list.Items[0]);
+                    extra.SignedOut = true;
+                    view.RebuildRows(new Account[0], null);
+                    CheckSettingsHost(view, null);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("The embedded switch and model fields work without changing accounts at minimum window size", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    view.Window.Width = view.Window.MinWidth;
+                    view.Window.Height = view.Window.MinHeight;
+                    view.Window.ShowInTaskbar = view.Window.ShowActivated = false;
+                    view.Window.Opacity = 0;
+                    view.Window.Show();
+                    var list = (ListBox)view.Window.FindName("AccountList");
+                    list.SelectedIndex = 0;
+                    var selected = list.SelectedItem;
+                    var current = Field<Account>(view, "current");
+                    var accounts = Field<BudgetAccount[]>(view, "budgetAccounts");
+                    foreach (var account in accounts) account.Day = "today";
+                    bool saved = true, fail = false;
+                    view.BudgetRequest = (command, input, token) => {
+                        if (command == "budget-status") return Task.FromResult(Json.Encode(new { Day = "today",
+                            Accounts = accounts.Select(a => new { a.Account, a.Role, a.Day, LimitEnabled = saved }).ToArray() }));
+                        if (fail) return Task.FromResult<string>(null);
+                        if (input != "{}") saved = (bool)Json.Object(input)["Enabled"];
+                        return Task.FromResult(Json.Encode(new { Ok = true, Enabled = saved, Error = "" }));
+                    };
+                    Click(view, "RoutingRefresh");
+                    var scroll = (ScrollViewer)view.Window.FindName("AccountsScroll");
+                    var box = Field<CheckBox>(view, "budgetLimit");
+                    var editor = Field<Border>(view, "secondarySettings");
+                    editor.BringIntoView();
+                    view.Window.UpdateLayout();
+                    double y = editor.TranslatePoint(new Point(), scroll).Y;
+                    Check(scroll.VerticalOffset > 0 && scroll.ScrollableWidth == 0 && y >= -1 && y + editor.ActualHeight <= scroll.ViewportHeight + 1);
+                    CheckLimitSwitch(box, true);
+                    var title = Descendants<TextBlock>(editor).Single(t => t.Text == "副 Codex 文字任務設定");
+                    var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent };
+                    title.RaiseEvent(press);
+                    Check(press.Handled && list.SelectedItem == selected);
+                    foreach (var keyEvent in new[] { Keyboard.KeyDownEvent, Keyboard.KeyUpEvent })
+                        box.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(box), 0, Key.Space) { RoutedEvent = keyEvent });
+                    Check(!saved && box.IsEnabled);
+                    CheckLimitSwitch(box, false);
+                    fail = true;
+                    Toggle(box);
+                    CheckLimitSwitch(box, false);
+                    Check(Field<TextBlock>(view, "budgetLimitNote").Text.Contains("無法確認"));
+                    fail = false;
+                    Toggle(box);
+                    CheckLimitSwitch(box, true);
+                    view.BindCodexModels(new CodexModelResponse { available = true, model = "automatic", reasoning_effort = "automatic",
+                        models = new[] { new CodexModelOption { model = "demo", efforts = new[] { "low" } } } }, false);
+                    var model = Field<ComboBox>(view, "codexModel");
+                    var effort = Field<ComboBox>(view, "codexEffort");
+                    model.SelectedValue = "demo";
+                    effort.SelectedValue = "low";
+                    Check(model.IsEnabled && effort.IsEnabled && Field<bool>(view, "codexDirty"));
+                    Buttons(editor).Single().RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    view.Window.UpdateLayout();
+                    var section = (Grid)view.Window.FindName("RoutingSection");
+                    Check(Math.Abs(section.TranslatePoint(new Point(), scroll).Y) < 2);
+                    Check(list.SelectedItem == selected && Field<Account>(view, "current") == current);
+                    Click(view, "AccountsNav");
+                    view.Window.UpdateLayout();
+                    Click(view, "ProfileRolesButton");
+                    view.Window.UpdateLayout();
+                    Check(Math.Abs(section.TranslatePoint(new Point(), scroll).Y) < 2);
+                    scroll.ScrollToBottom();
+                    view.Window.UpdateLayout();
+                    var tasks = (StackPanel)view.Window.FindName("BridgeTaskPanel");
+                    Check(tasks.TranslatePoint(new Point(0, tasks.ActualHeight), scroll).Y <= scroll.ViewportHeight + 1);
+                    Click(view, "AccountsNav");
+                    view.Window.UpdateLayout();
+                    Check(scroll.VerticalOffset == 0 && (string)effort.SelectedValue == "low" && list.SelectedItem == selected);
                 }
                 finally { view.Window.Close(); }
             });
@@ -231,7 +403,6 @@ namespace CodexAccountSwitcher
                 var view = new MainView(true);
                 try
                 {
-                    Click(view, "RoutingNav");
                     var box = Field<CheckBox>(view, "budgetLimit");
                     Check(!box.IsEnabled && box.IsChecked == true && Field<TextBlock>(view, "budgetLimitNote").Text.Contains("示範"));
                 }
@@ -242,7 +413,8 @@ namespace CodexAccountSwitcher
                 var view = new MainView(true);
                 try
                 {
-                    ((ListBox)view.Window.FindName("AccountList")).ItemsSource = new AccountRow[0];
+                    view.RebuildRows(new Account[0], null);
+                    Check(((Border)view.Window.FindName("SecondaryFallback")).Visibility == Visibility.Visible);
                     typeof(MainView).GetField("budgetAccounts", PrivateInstance).SetValue(view, new BudgetAccount[0]);
                     var calls = new List<string>();
                     bool saved = true;
@@ -252,7 +424,7 @@ namespace CodexAccountSwitcher
                         if (input != "{}") saved = (bool)Json.Object(input)["Enabled"];
                         return Task.FromResult(Json.Encode(new { Ok = true, Enabled = saved, Error = "" }));
                     };
-                    Click(view, "RoutingNav");
+                    Click(view, "RoutingRefresh");
                     var box = Field<CheckBox>(view, "budgetLimit");
                     Check(box.IsChecked == true && box.IsEnabled && box.IsTabStop && box.Focusable && (string)box.Content == "啟用用量限制");
                     Check(System.Windows.Automation.AutomationProperties.GetHelpText(box).Contains("平台"));
@@ -295,7 +467,7 @@ namespace CodexAccountSwitcher
                     var note = Field<TextBlock>(view, "budgetLimitNote");
                     string reply = null;
                     view.BudgetRequest = (command, input, token) => Task.FromResult(reply);
-                    Click(view, "RoutingNav");
+                    Click(view, "RoutingRefresh");
                     Check(!box.IsEnabled && note.Text.Contains("無法讀取"));
                     reply = Json.Encode(new { Ok = true, Enabled = true, Error = "" });
                     Click(view, "RoutingRefresh");
@@ -305,7 +477,7 @@ namespace CodexAccountSwitcher
                     Toggle(box);
                     Check(!box.IsEnabled && note.Text.Contains("正在儲存"));
                     box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
-                    Click(view, "RoutingNav");
+                    Click(view, "RoutingRefresh");
                     Check(writes == 1);
                     pending.SetResult(null);
                     box.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
@@ -345,7 +517,7 @@ namespace CodexAccountSwitcher
                         reads++;
                         return reads == 2 ? old.Task : Task.FromResult(reads == 1 ? before : after);
                     };
-                    Click(view, "RoutingNav");
+                    Click(view, "RoutingRefresh");
                     Click(view, "BudgetPlan");
                     var refresh = typeof(MainView).GetMethod("RefreshBudget", PrivateInstance);
                     refresh.Invoke(view, new object[] { "budget-status" });
@@ -379,7 +551,6 @@ namespace CodexAccountSwitcher
                 var view = new MainView(true);
                 try
                 {
-                    Click(view, "RoutingNav");
                     Func<string, object> field = name => typeof(MainView).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
                     var model = (ComboBox)field("codexModel");
                     var effort = (ComboBox)field("codexEffort");
@@ -417,7 +588,6 @@ namespace CodexAccountSwitcher
                 var view = new MainView(true);
                 try
                 {
-                    Click(view, "RoutingNav");
                     Func<string, object> field = name => typeof(MainView).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
                     var list = (ListBox)field("taskList");
                     var detail = (TextBlock)field("taskDetails");
@@ -474,7 +644,6 @@ namespace CodexAccountSwitcher
                 var view = new MainView(true);
                 try
                 {
-                    Click(view, "RoutingNav");
                     var flags = BindingFlags.Instance | BindingFlags.NonPublic;
                     Func<string, object> field = name => typeof(MainView).GetField(name, flags).GetValue(view);
                     var rules = (System.Collections.Generic.List<RoutingRule>)field("routingRules");
