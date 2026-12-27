@@ -26,7 +26,7 @@ git commit -m "chore(release): pin Roster update public key"
 py -3 -I scripts/release.py package
 py -3 -I scripts/release.py smoke
 Get-ChildItem -Force .\dist
-Get-FileHash .\dist\CodexRoster-1.7.1.zip -Algorithm SHA256
+Get-FileHash .\dist\CodexRoster-1.7.2.zip -Algorithm SHA256
 ```
 
 打包已內建 smoke。單獨執行 smoke 可在相同提交重新建置，無需私鑰。它核對發布目錄與 ZIP 檔名清單，再載入剛建置的 CodexRoster.exe，以內嵌公鑰呼叫實際 RosterUpdate.Verify 和 Install，模擬從 0.0.0 更新至目標版，在臨時目錄檢查 current.txt 和解壓後的 RosterVersion.txt。它不會開啟桌面程式或更動使用者安裝。若驗證失敗，停止部署並檢查錯誤。

@@ -59,8 +59,10 @@ class ReleaseTests(unittest.TestCase):
     def test_archive_allowlist(self):
         source = self.root / "source"
         (source / "ai_bridge/providers").mkdir(parents=True)
-        files = release.FILES + ["ai_bridge/claude_desktop.py", "ai_bridge/providers/example.py",
-                                 "ai_bridge/agents.toml", "ai_bridge/providers/auth.json", "tests/result.py"]
+        expected_modules = ["ai_bridge/_windows_readonly.py", "ai_bridge/claude_desktop.py",
+                            "ai_bridge/providers/example.py"]
+        files = release.FILES + expected_modules + [
+            "ai_bridge/agents.toml", "ai_bridge/providers/auth.json", "tests/result.py"]
         with zipfile.ZipFile(self.root / "head.zip", "w") as archive:
             for name in files:
                 archive.writestr(name, "test")
@@ -72,15 +74,15 @@ class ReleaseTests(unittest.TestCase):
 
         with patch.object(release, "git", git):
             source, modules = release.snapshot(self.root)
-        self.assertEqual(modules, files[len(release.FILES):len(release.FILES) + 2])
+        self.assertEqual(modules, expected_modules)
         for name in release.BINARIES + ["test.exe", "credentials.json", ".venv/python.exe"]:
-            path = source / "release/v1.7.1" / name
+            path = source / "release/v1.7.2" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"test")
         (source / "obj").mkdir()
-        (source / "obj/RosterVersion.txt").write_bytes(b"1.7.1")
+        (source / "obj/RosterVersion.txt").write_bytes(b"1.7.2")
         package = self.root / "build.zip"
-        release.package(source, modules, "1.7.1", package)
+        release.package(source, modules, "1.7.2", package)
         with zipfile.ZipFile(package) as archive:
             self.assertCountEqual(archive.namelist(), release.BINARIES + ["RosterVersion.txt"] +
                                   release.FILES + modules)
