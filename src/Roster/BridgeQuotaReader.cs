@@ -110,9 +110,14 @@ namespace CodexAccountSwitcher
             return Task.Run(() => Read(command, input, token), token);
         }
 
+        internal static bool IsTaskId(string id)
+        {
+            return id != null && Regex.IsMatch(id, @"\A[0-9a-f]{32}\z");
+        }
+
         internal static Task<string> RosterTasksAsync(CancellationToken token, string cancelId = null)
         {
-            if (cancelId != null && !Regex.IsMatch(cancelId, @"\A[0-9a-f]{32}\z"))
+            if (cancelId != null && !IsTaskId(cancelId))
                 throw new ArgumentException("Invalid task ID");
             string command = cancelId == null ? "roster-tasks" : "roster-tasks --cancel " + cancelId;
             return Task.Run(() => Read(command, null, token), token);

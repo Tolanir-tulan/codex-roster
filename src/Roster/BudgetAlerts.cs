@@ -76,9 +76,8 @@ namespace CodexAccountSwitcher
                 Element<Button>("BudgetPlan").Content = show ? "收起額度規劃" : "額度規劃";
                 if (show)
                 {
-
                     RenderBudgetEditors();
-                    panel.BringIntoView();
+                    Element<ScrollViewer>("AccountsScroll").ScrollToTop();
                 }
             });
             Click("BudgetAllow", async delegate { await AllowBudget(); });
@@ -89,16 +88,28 @@ namespace CodexAccountSwitcher
                 if (budgetAccounts.Any(a => a.ResetSource == "manual" && ResetInstant(a.EffectiveReset) <= DateTimeOffset.UtcNow))
                     await RefreshBudget();
             };
-            Window.Closed += delegate { resetExpiry.Stop(); };
-            budgetTimer.Tick += async delegate { await RefreshBudget(budgetWakeActivity.Poll() ? "budget-wake-rest" : "budget-status"); };
-            Window.Loaded += async delegate { if (!demo) { budgetTimer.Start(); await RefreshBudget("budget-wake"); } };
-            if (!demo)
-            {
-                SystemEvents.SessionSwitch += OnBudgetSessionSwitch;
-                SystemEvents.PowerModeChanged += OnBudgetPowerModeChanged;
-            }
-            Window.Closed += delegate { if (!demo) { SystemEvents.SessionSwitch -= OnBudgetSessionSwitch; SystemEvents.PowerModeChanged -= OnBudgetPowerModeChanged; } budgetTimer.Stop(); budgetLifetime.Cancel(); if (budgetDialog != null) budgetDialog.Close(); };
+            Window.Closed += delegate {
+                resetExpiry.Stop();
+                budgetTimer.Stop();
+                budgetLifetime.Cancel();
+                if (budgetDialog != null) budgetDialog.Close();
+            };
             if (demo) Element<TextBlock>("BudgetStatus").Text = "預算狀態僅在實際使用時顯示。";
+        }
+
+        // Daily warnings, unlike section-specific polling, must continue even
+        // when another section is active or the window has been minimized.
+        private async void StartBudgetAlerts()
+        {
+            SystemEvents.SessionSwitch += OnBudgetSessionSwitch;
+            SystemEvents.PowerModeChanged += OnBudgetPowerModeChanged;
+            Window.Closed += delegate {
+                SystemEvents.SessionSwitch -= OnBudgetSessionSwitch;
+                SystemEvents.PowerModeChanged -= OnBudgetPowerModeChanged;
+            };
+            budgetTimer.Tick += async delegate { await RefreshBudget(budgetWakeActivity.Poll() ? "budget-wake-rest" : "budget-status"); };
+            budgetTimer.Start();
+            await RefreshBudget("budget-wake");
         }
 
         private void OnBudgetSessionSwitch(object sender, SessionSwitchEventArgs args)
@@ -377,7 +388,7 @@ namespace CodexAccountSwitcher
         private static TextBox ResetField(int width, string label, string value)
         {
             var input = new TextBox { Width = width, Padding = new Thickness(8,6,8,6), Margin = new Thickness(0,0,10,0),
-                BorderBrush = RosterTheme.SoftGold, Text = value, ToolTip = label, MaxLength = 16 };
+                BorderBrush = RosterTheme.Outline, Text = value, ToolTip = label, MaxLength = 16 };
             System.Windows.Automation.AutomationProperties.SetName(input, label);
             return input;
         }
@@ -386,7 +397,7 @@ namespace CodexAccountSwitcher
         {
             var snapshot = resetSnapshot;
             string expectedRole = snapshot == null ? null : snapshot.Role(line.Owner);
-            var dialog = CreateThemedDialog("預計重置時間", 430);
+            var dialog = CreateThemedDialog("預計重設時間", 430);
             dialog.SizeToContent = SizeToContent.Height;
             var panel = new StackPanel { Margin = new Thickness(24) };
             var reported = LocalReset(line.ReportedReset);
@@ -396,8 +407,8 @@ namespace CodexAccountSwitcher
             panel.Children.Add(new TextBlock { Text = "系統回報  " + (reported.HasValue ? reported.Value.ToString("yyyy-MM-dd HH:mm") : "未提供")
                 + (manual.HasValue ? "    手動優先" : ""), Foreground = RosterTheme.Primary, Margin = new Thickness(0,8,0,16) });
             panel.Children.Add(new TextBlock { Text = "本機時間  yyyy-MM-dd  HH:mm", Foreground = RosterTheme.Muted });
-            var date = ResetField(140, "重置日期", initial.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            var time = ResetField(85, "重置時間", initial.ToString("HH:mm", CultureInfo.InvariantCulture));
+            var date = ResetField(140, "重設日期", initial.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            var time = ResetField(85, "重設時間", initial.ToString("HH:mm", CultureInfo.InvariantCulture));
             var fields = new WrapPanel { Margin = new Thickness(0,6,0,10) };
             fields.Children.Add(date); fields.Children.Add(time); panel.Children.Add(fields);
             var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = RosterTheme.Muted,
@@ -480,15 +491,17 @@ namespace CodexAccountSwitcher
         private void ShowBudgetWarning(BudgetAccount account)
         {
             var dialog = CreateThemedDialog("每日預算提醒", 440);
-            dialog.Height = 265;
+            dialog.MaxHeight = SystemParameters.WorkArea.Height - 40;
+            dialog.SizeToContent = SizeToContent.Height;
             var panel = new StackPanel { Margin = new Thickness(24) };
             string remaining = account.Remaining.HasValue ? account.Remaining.Value.ToString("0.##") + "%" : "未知";
             panel.Children.Add(new TextBlock { Text = BudgetName(account) + "觸及門檻時剩餘 " + remaining + "，已達每日預算提醒門檻。", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 15) });
             string rule = String.Format("距每週重設還有 {0} 天，門檻為 12% × {0} = {1}%。", account.Days, account.Threshold);
-            rule += account.Role == "primary" ? "主帳號可繼續使用。" : account.Override ? "今天已手動允許副帳號。" : "副帳號今日暫停，需使用時可在我的帳號開啟。";
+            rule += account.Role == "primary" ? "主帳號可繼續使用。" : account.Override ? "今天已手動允許副帳號。" : "副帳號今日暫停，需要時可在「帳號與額度」開啟。";
             var detail = new TextBlock { Text = rule, TextWrapping = TextWrapping.Wrap, Foreground = RosterTheme.Muted }; panel.Children.Add(detail);
             var confirm = new Button { Content = "我知道了", HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
-            panel.Children.Add(confirm); dialog.Content = panel;
+            panel.Children.Add(confirm);
+            dialog.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             budgetDialog = dialog; budgetDialogAccount = account;
             dialog.Closed += delegate { if (budgetDialog == dialog) { budgetDialog = null; budgetDialogAccount = null; } };
             confirm.Click += async delegate

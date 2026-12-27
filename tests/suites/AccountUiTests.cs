@@ -68,7 +68,7 @@ namespace CodexAccountSwitcher
             var list = (ItemsControl)view.Window.FindName(expected is QuotaCard ? "QuotaCards" : "AccountList");
             var host = expected == null ? (FrameworkElement)fallback : (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(expected);
             Check(fallback.IsVisible == (expected == null) && host.IsVisible);
-            Check(Descendants<TextBlock>(view.Window).Count(t => t.Text == "副 Codex 文字任務設定") == 1);
+            Check(Descendants<TextBlock>(view.Window).Count(t => t.Text == "副 Codex 文字模型") == 1);
             Check(Descendants<CheckBox>(view.Window).Single(c => c.Name == "BudgetLimit") == box);
             Check(host.IsAncestorOf(box) && host.IsAncestorOf(Field<TextBlock>(view, "budgetLimitNote")));
             Check(host.IsAncestorOf(Field<ComboBox>(view, "codexModel")) && host.IsAncestorOf(Field<ComboBox>(view, "codexEffort")));
@@ -113,6 +113,238 @@ namespace CodexAccountSwitcher
 
         public static void Register(Action<string, Action> test)
         {
+            test("Workspace navigation preserves edits, scroll and account selection without rereading settings", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    var window = view.Window;
+                    window.Width = window.MinWidth;
+                    window.Height = window.MinHeight;
+                    window.Opacity = 0;
+                    window.ShowActivated = window.ShowInTaskbar = false;
+                    window.Show();
+                    int reads = 0;
+                    view.RoutingRead = view.CodexModelsRead = (retry, token) => { reads++; return Task.FromResult<string>(null); };
+                    view.BudgetRequest = (command, input, token) => { reads++; return Task.FromResult<string>(null); };
+                    var nav = (ListBox)window.FindName("Navigation");
+                    var pages = new[] { "AccountsPage", "RoutingSection", "BridgeTaskPanel", "DesktopPage" }
+                        .Select(name => (Grid)window.FindName(name)).ToArray();
+                    var list = (ListBox)window.FindName("AccountList");
+                    var selected = list.SelectedItem;
+                    var accounts = (ScrollViewer)window.FindName("AccountsScroll");
+                    accounts.ScrollToBottom();
+                    window.UpdateLayout();
+                    double offset = accounts.VerticalOffset;
+                    Check(offset > 0 && nav.Items.Count == pages.Length);
+                    view.BindCodexModels(AstraSettings(), false);
+                    var effort = Field<ComboBox>(view, "codexEffort");
+                    effort.SelectedValue = "medium";
+                    nav.SelectedItem = window.FindName("RoutingNav");
+                    var rules = Field<List<RoutingRule>>(view, "routingRules");
+                    var add = Field<Button>(view, "routingAdd");
+                    add.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    var draft = Field<Dictionary<RoutingRule, TextBox>>(view, "percentBoxes")[rules.Last()];
+                    draft.Text = "104";
+                    var image = Field<ComboBox>(view, "routingImage");
+                    image.SelectedIndex = 1;
+                    foreach (int index in new[] { 2, 3, 0, 1, 0 })
+                    {
+                        nav.SelectedIndex = index;
+                        window.UpdateLayout();
+                        Check(view.Workspace.Current == (Section)index && pages[index].IsVisible && pages.Count(p => p.IsVisible) == 1);
+                        var chosen = (ListBoxItem)nav.SelectedItem;
+                        Check(chosen.IsSelected && chosen.Focusable && chosen.IsTabStop && chosen.ActualWidth > 0);
+                        Check(Descendants<System.Windows.Shapes.Path>(chosen).Single().Data != null);
+                        Check(ReferenceEquals(list.SelectedItem, selected));
+                    }
+                    Check(reads == 0 && accounts.VerticalOffset == offset && (string)effort.SelectedValue == "medium");
+                    Check(image.SelectedIndex == 1 && Field<bool>(view, "codexDirty") && Field<bool>(view, "routingDirty"));
+                    Check(draft.Text == "104" && Field<Dictionary<RoutingRule, TextBox>>(view, "percentBoxes")[rules.Last()] == draft);
+                    view.Workspace.Select(Section.Routing);
+                    Click(view, "RoutingSave");
+                    window.UpdateLayout();
+                    Check(draft.IsVisible && Field<TextBlock>(view, "routingStatus").Text.Contains("0 至 100"));
+                    Click(view, "SecondaryLink");
+                    window.UpdateLayout();
+                    Check(view.Workspace.Current == Section.Accounts && effort.IsVisible && list.SelectedItem == selected);
+                    Check(reads == 0);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Task polling follows visibility and serializes rapid returns, cancellations, failures and close", delegate
+            {
+                var reads = new List<CancellationToken>();
+                var commands = new List<string>();
+                var pending = new TaskCompletionSource<string>();
+                var view = new MainView(true, false, (token, id) => {
+                    reads.Add(token);
+                    commands.Add(id);
+                    return pending.Task;
+                });
+                bool closed = false;
+                try
+                {
+                    var window = view.Window;
+                    window.Opacity = 0;
+                    window.ShowActivated = window.ShowInTaskbar = false;
+                    window.Show();
+                    Action flush = () => window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    flush();
+                    var list = (ListBox)window.FindName("TaskList");
+                    var tasks = view.Tasks;
+                    var first = new BridgeTask { task_id = new string('a', 32), status = "running" };
+                    var second = new BridgeTask { task_id = new string('a', 31) + "b", status = "queued" };
+                    Check(reads.Count == 0 && !tasks.Scheduled);
+                    view.Workspace.Select(Section.Tasks);
+                    Check(reads.Count == 1 && !tasks.Scheduled && !Button(view, "TaskRefresh").IsEnabled);
+                    view.Workspace.Select(Section.Accounts);
+                    Check(reads[0].IsCancellationRequested);
+                    view.Workspace.Select(Section.Tasks);
+                    Check(reads.Count == 1);
+                    var stale = pending;
+                    pending = new TaskCompletionSource<string>();
+                    stale.SetResult(Json.Encode(new[] { first }));
+                    flush();
+                    Check(reads.Count == 2 && !tasks.History.Current && list.Items.Count == 0);
+                    pending.SetResult(Json.Encode(new[] { first, second }));
+                    flush();
+                    Check(tasks.Scheduled && list.Items.Count == 2 && tasks.History.Current);
+                    list.SelectedIndex = 1;
+                    var selected = list.SelectedItem;
+                    Click(view, "CancelTask");
+                    Check(tasks.History.Confirmation == second.task_id);
+                    window.WindowState = WindowState.Minimized;
+                    flush();
+                    Check(!tasks.Scheduled && !tasks.History.Current && tasks.History.Confirmation == null);
+                    pending = new TaskCompletionSource<string>();
+                    window.WindowState = WindowState.Normal;
+                    flush();
+                    Check(reads.Count == 3);
+                    pending.SetResult(Json.Encode(new[] { second, first }));
+                    flush();
+                    Check(list.SelectedItem == selected && tasks.Scheduled);
+                    pending = new TaskCompletionSource<string>();
+                    Click(view, "CancelTask");
+                    Click(view, "CancelTask");
+                    Check(commands.Count == 4 && commands.Last() == second.task_id && !tasks.Scheduled);
+                    pending.SetResult("invalid");
+                    flush();
+                    Check(tasks.Scheduled && !tasks.History.Current && list.SelectedItem == selected);
+                    Check(Button(view, "CancelTask").Visibility == Visibility.Collapsed && ((TextBlock)window.FindName("TaskNotice")).Text.Contains("上次紀錄"));
+                    window.Hide();
+                    Check(!tasks.Scheduled);
+                    pending = new TaskCompletionSource<string>();
+                    window.Show();
+                    flush();
+                    Check(reads.Count == 5 && commands.Last() == null);
+                    window.Close();
+                    closed = true;
+                    Check(reads.Last().IsCancellationRequested);
+                    pending.SetResult("[]");
+                    flush();
+                    Check(!tasks.Scheduled && !tasks.History.Current && list.SelectedItem == selected);
+                }
+                finally { if (!closed) view.Window.Close(); }
+            });
+            test("Task history validates a whole snapshot and requires two presses for one live ID", delegate
+            {
+                var history = new TaskHistory();
+                var first = new BridgeTask { task_id = new string('b', 32), status = "queued" };
+                var second = new BridgeTask { task_id = new string('b', 31) + "c", status = "running" };
+                history.Replace(new[] { first, second });
+                var entry = history.Items[0];
+                foreach (var bad in new[] { null, new[] { first, first }, new[] { second, null },
+                    new[] { new BridgeTask { task_id = new string('z', 32) } }, new BridgeTask[101] })
+                {
+                    bool rejected = false;
+                    try { history.Replace(bad); } catch (ArgumentException) { rejected = true; }
+                    Check(rejected && history.Items.Count == 2 && history.Items[0] == entry);
+                }
+                Check(history.RequestCancel(entry) == null);
+                Check(history.RequestCancel(history.Items[1]) == null);
+                Check(history.RequestCancel(history.Items[1]) == second.task_id);
+                Check(history.RequestCancel(entry) == null);
+                first.cancel_requested = true;
+                history.Replace(new[] { first, second });
+                Check(history.Confirmation == null && !history.CanCancel(entry) && entry.State == "取消中");
+                history.Invalidate();
+                Check(history.RequestCancel(history.Items[1]) == null && history.Confirmation == null);
+            });
+            test("Dispatch roles distinguish local login, pending profiles and ambiguous or stale identities", delegate
+            {
+                var main = new AccountRow { Account = new Account { Id = "desktop" } };
+                var other = new AccountRow { Account = new Account { Id = "worker" } };
+                var saved = new[] { main, other };
+                var extra = new QuotaCard { Provider = "codex", Identity = "third", Uncertain = true };
+                var cards = new[] { extra };
+                var roles = new AccountRoles("Worker", "Desktop");
+                Check(roles.Apply(saved, cards) == main && main.Role == "副 Codex" && other.Role == "主 Codex");
+                main.Account.PendingLogin = true;
+                Check(roles.Apply(saved, cards) == null && main.Role == "");
+                roles = new AccountRoles("worker", "WORKER");
+                Check(roles.Apply(saved, cards) == null && other.Role == "主 Codex");
+                roles = new AccountRoles("worker", "third");
+                Check(roles.Apply(saved, cards) == null && extra.Role == "");
+                extra.Uncertain = false;
+                Check(roles.Apply(saved, cards) == extra && extra.Role == "副 Codex");
+                extra.Disabled = true;
+                Check(roles.Apply(saved, cards) == null && extra.Role == "");
+            });
+            test("Normal and minimum windows keep account, routing, task and desktop actions reachable", delegate
+            {
+                var view = new MainView(true);
+                try
+                {
+                    var window = view.Window;
+                    window.ShowInTaskbar = window.ShowActivated = false;
+                    window.Opacity = 0;
+                    window.Show();
+                    string longText = new string('W', 220);
+                    var list = (ListBox)window.FindName("AccountList");
+                    var row = (AccountRow)list.SelectedItem;
+                    row.Account.Label = longText;
+                    row.UsageFailed(new UserError(UsageSession.SignInRequired), CancellationToken.None);
+                    view.RebuildRows(list.Items.Cast<AccountRow>().Select(r => r.Account), row.Account.Id);
+                    ((TextBlock)window.FindName("StatusText")).Text = longText + longText;
+                    var actions = (StackPanel)window.FindName("ProgressActions");
+                    actions.Visibility = Button(view, "BrowserButton").Visibility = Visibility.Visible;
+                    ((Expander)window.FindName("AdvancedOptions")).IsExpanded = true;
+                    var sample = new BridgeTask { task_id = new string('d', 32), task_name = longText, progress = longText, status = "queued" };
+                    foreach (var size in new[] { new Size(window.Width, window.Height), new Size(window.MinWidth, window.MinHeight) })
+                    {
+                        window.Width = size.Width;
+                        window.Height = size.Height;
+                        foreach (var section in new[] { Section.Accounts, Section.Routing, Section.Tasks, Section.Desktop })
+                        {
+                            view.Workspace.Select(section);
+                            if (section == Section.Tasks) view.Tasks.Bind(new[] { sample });
+                            if (section == Section.Routing) Field<Button>(view, "routingAdd").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                            window.UpdateLayout();
+                            var page = (FrameworkElement)window.FindName(new[] { "AccountsPage", "RoutingSection", "BridgeTaskPanel", "DesktopPage" }[(int)section]);
+                            Check(page.ActualHeight > 240 && page.IsVisible);
+                            foreach (var scroll in Descendants<ScrollViewer>(page).Where(s => s.IsVisible)) Check(scroll.ScrollableWidth == 0);
+                            var controls = Buttons(page).Cast<FrameworkElement>().Concat(Descendants<ComboBox>(page))
+                                .Concat(Descendants<CheckBox>(page)).Concat(new[] { Button(view, "CancelButton"), Button(view, "BrowserButton"), Button(view, "OpenAppButton") });
+                            foreach (var control in controls.Where(c => c.IsVisible))
+                            {
+                                var at = control.TranslatePoint(new Point(), window);
+                                Check(control.ActualWidth > 0 && at.X >= 0 && at.X + control.ActualWidth <= window.ActualWidth + 1);
+                                Check(control.ActualWidth + control.Margin.Left + control.Margin.Right + 1 >= control.DesiredSize.Width);
+                            }
+                            var pinned = Button(view, new[] { "SwitchButton", "RoutingSave", "CancelTask", "DesktopControlButton" }[(int)section]);
+                            double y = pinned.TranslatePoint(new Point(), window).Y;
+                            Check(pinned.IsVisible && y >= 38 && y + pinned.ActualHeight < window.ActualHeight);
+                        }
+                    }
+                    view.Workspace.Select(Section.Accounts);
+                    view.RebuildRows(new Account[0], null);
+                    window.UpdateLayout();
+                    Check(((StackPanel)window.FindName("EmptyState")).IsVisible && !Button(view, "SwitchButton").IsEnabled);
+                    Check(((Border)window.FindName("SecondaryFallback")).IsVisible);
+                }
+                finally { view.Window.Close(); }
+            });
             test("Bridge refresh retains only matching stale windows and status", delegate
             {
                 Func<string, QuotaCard> ag = id => new QuotaCard { Provider = "antigravity", Agent = "agy", Identity = id,
@@ -157,7 +389,7 @@ namespace CodexAccountSwitcher
                 {
                     var list = (ListBox)view.Window.FindName("AccountList");
                     var selection = list.SelectedItem;
-                    view.ShowQuotaPage();
+                    view.LoadAccountWorkspace();
                     var cards = (ItemsControl)view.Window.FindName("QuotaCards");
                     Check(cards.Items.Count == 2 && list.Items.Count == 2);
                     Check(cards.Items.Cast<QuotaCard>().All(c => c.HasAction));
@@ -165,7 +397,7 @@ namespace CodexAccountSwitcher
                     Check(((QuotaCard)cards.Items[1]).Lines.Count(line => line.Label.Contains("Claude 與 GPT")) == 2);
                     Check(((QuotaCard)cards.Items[1]).Lines.Count(line => line.Label.Contains("Gemini")) == 2);
                     Click(view, "UsageButton");
-                    Click(view, "AccountsNav");
+                    view.Workspace.Select(Section.Accounts);
                     Check(ReferenceEquals(list.SelectedItem, selection));
                     Check(((Grid)view.Window.FindName("AccountsPage")).Visibility == Visibility.Visible);
                     Check(view.Window.FindName("QuotaPage") == null && view.Window.FindName("QuotaNav") == null);
@@ -181,7 +413,7 @@ namespace CodexAccountSwitcher
                     view.Window.ShowInTaskbar = false;
                     view.Window.Opacity = 0;
                     view.Window.Show();
-                    view.ShowQuotaPage();
+                    view.LoadAccountWorkspace();
                     Click(view, "BudgetPlan");
                     var cards = (ItemsControl)view.Window.FindName("QuotaCards");
                     Func<Button[]> buttons = delegate {
@@ -212,7 +444,7 @@ namespace CodexAccountSwitcher
                 var view = new MainView(true);
                 try
                 {
-                    view.ShowQuotaPage();
+                    view.LoadAccountWorkspace();
                     Click(view, "BudgetPlan");
                     Check(((StackPanel)view.Window.FindName("BudgetEditors")).Children.Count == 2);
                     DateTimeOffset reset;
@@ -231,9 +463,10 @@ namespace CodexAccountSwitcher
                 var view = new MainView(true);
                 try
                 {
-                    Check(view.Window.FindName("RoutingNav") == null && view.Window.FindName("RoutingPage") == null);
-                    Check(((Grid)view.Window.FindName("RoutingSection")).Visibility == Visibility.Visible);
+                    Check(view.Workspace.Current == Section.Accounts);
+                    Check(((Grid)view.Window.FindName("RoutingSection")).Visibility == Visibility.Collapsed);
                     Check(view.Window.FindName("QuotaPage") == null && view.Window.FindName("QuotaNav") == null);
+                    view.Workspace.Select(Section.Routing);
                     var flags = BindingFlags.Instance | BindingFlags.NonPublic;
                     var rules = (System.Collections.Generic.List<RoutingRule>)typeof(MainView).GetField("routingRules", flags).GetValue(view);
                     var add = (Button)typeof(MainView).GetField("routingAdd", flags).GetValue(view);
@@ -251,11 +484,12 @@ namespace CodexAccountSwitcher
                     Check(rules.Count == 2 && rules[1].Source == "antigravity:gpt");
                     save.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                     Check(((TextBlock)typeof(MainView).GetField("routingStatus", flags).GetValue(view)).Text.Contains("未寫入"));
-                    view.ShowQuotaPage();
+                    view.Workspace.Select(Section.Accounts);
                     Click(view, "ProfileRolesButton");
-                    Check(rules.Count == 2);
-                    Click(view, "AccountsNav");
+                    Check(rules.Count == 2 && (string)image.SelectedValue == "antigravity:image");
                     Check(((Grid)view.Window.FindName("RoutingSection")).Visibility == Visibility.Visible);
+                    view.Workspace.Select(Section.Accounts);
+                    Check(((Grid)view.Window.FindName("RoutingSection")).Visibility == Visibility.Collapsed);
                 }
                 finally { view.Window.Close(); }
             });
@@ -273,7 +507,7 @@ namespace CodexAccountSwitcher
                         budgets++;
                         return Task.FromResult(Json.Encode(new { Ok = true, Enabled = true, Error = "" }));
                     };
-                    view.ShowQuotaPage(startup: true);
+                    view.LoadAccountWorkspace(startup: true);
                     var status = Field<TextBlock>(view, "routingStatus");
                     var models = Field<CodexModelResponse>(view, "codexOptions");
                     Check(reads == 1 && status.Text.Contains("重試") && !Button(view, "RoutingSave").IsEnabled);
@@ -299,7 +533,7 @@ namespace CodexAccountSwitcher
                         return Task.FromResult(retry ? Json.Encode(AstraSettings()) : null);
                     };
                     view.RoutingRetryDelay = token => Task.FromResult(++delays);
-                    view.ShowQuotaPage(startup: true);
+                    view.LoadAccountWorkspace(startup: true);
                     Check(reads == 1 && delays == 1 && attempts.SequenceEqual(new[] { false, true }));
                     Check((string)Field<ComboBox>(view, "codexModel").SelectedValue == "gpt-6.3-astra");
                     var effort = Field<ComboBox>(view, "codexEffort");
@@ -323,7 +557,7 @@ namespace CodexAccountSwitcher
                         return Task.FromResult(Json.Encode(new { Ok = true, Enabled = true, Error = "" }));
                     };
                     view.RoutingRetryDelay = token => Task.FromResult(++delays);
-                    view.ShowQuotaPage(startup: true);
+                    view.LoadAccountWorkspace(startup: true);
                     Check(reads == 2 && models == 2 && delays == 1 && budgets == 1 && !Button(view, "RoutingSave").IsEnabled);
                     pending.SetResult(Json.Encode(AstraSettings()));
                     view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
@@ -342,7 +576,7 @@ namespace CodexAccountSwitcher
                     incomplete.reasoning_effort = null;
                     view.CodexModelsRead = (retry, token) => Task.FromResult(++reads == 1 ? Json.Encode(incomplete) : "{}");
                     view.RoutingRetryDelay = token => Task.FromResult(++delays);
-                    view.ShowQuotaPage(startup: true);
+                    view.LoadAccountWorkspace(startup: true);
                     Check(reads == 2 && delays == 1 && Button(view, "RoutingSave").IsEnabled);
                     Check(Field<ComboBox>(view, "codexModel").SelectedItem == null && Field<ComboBox>(view, "codexEffort").SelectedItem == null);
                     Check(!Field<Grid>(view, "codexFields").IsEnabled && Field<TextBlock>(view, "codexModelNote").Text.Contains("重新整理"));
@@ -366,7 +600,7 @@ namespace CodexAccountSwitcher
                     offline.reason = "目前無法確認副 Codex 的模型清單";
                     view.CodexModelsRead = (retry, token) => { reads++; return Task.FromResult(Json.Encode(offline)); };
                     view.RoutingRetryDelay = token => Task.FromResult(++delays);
-                    view.ShowQuotaPage(startup: true);
+                    view.LoadAccountWorkspace(startup: true);
                     Check(reads == 1 && delays == 0 && Field<TextBlock>(view, "codexModelNote").Text.Contains(offline.reason));
                     Check((string)Field<ComboBox>(view, "codexModel").SelectedValue == offline.model);
                     Check((string)Field<ComboBox>(view, "codexEffort").SelectedValue == offline.reasoning_effort);
@@ -385,7 +619,7 @@ namespace CodexAccountSwitcher
                     int reads = 0;
                     view.CodexModelsRead = (retry, token) => { reads++; return Task.FromResult(Json.Encode(invalid)); };
                     view.RoutingRetryDelay = token => Task.FromResult(0);
-                    view.ShowQuotaPage(startup: true);
+                    view.LoadAccountWorkspace(startup: true);
                     var effort = Field<ComboBox>(view, "codexEffort");
                     Check(reads == 2 && Field<CodexModelResponse>(view, "codexOptions") == settings && (string)effort.SelectedValue == "ultra");
                     effort.SelectedValue = "medium";
@@ -405,7 +639,7 @@ namespace CodexAccountSwitcher
                     var success = view.RoutingRead;
                     view.RoutingRead = (retry, token) => Task.FromResult(++reads == 1 ? "{" : "{}");
                     view.RoutingRetryDelay = token => Task.FromResult(++delays);
-                    view.ShowQuotaPage(startup: true);
+                    view.LoadAccountWorkspace(startup: true);
                     Check(reads == 2 && delays == 1 && !Button(view, "RoutingSave").IsEnabled);
                     Check(Field<TextBlock>(view, "routingStatus").Text.Contains("重新整理"));
                     Click(view, "RoutingRefresh");
@@ -424,7 +658,7 @@ namespace CodexAccountSwitcher
                 {
                     int reads = 0;
                     view.RoutingRead = (retry, token) => { reads++; return Task.FromResult(Json.Encode(new { Error = "設定無效" })); };
-                    view.ShowQuotaPage(startup: true);
+                    view.LoadAccountWorkspace(startup: true);
                     Check(reads == 1 && Field<TextBlock>(view, "routingStatus").Text == "設定無效");
                 }
                 finally { view.Window.Close(); }
@@ -438,7 +672,7 @@ namespace CodexAccountSwitcher
                 view.RoutingRead = (retry, token) => { reads++; return Task.FromResult<string>(null); };
                 view.CodexModelsRead = (retry, token) => { models++; return Task.FromResult<string>(null); };
                 view.RoutingRetryDelay = token => { lifetime = token; return delay.Task; };
-                view.ShowQuotaPage(startup: true);
+                view.LoadAccountWorkspace(startup: true);
                 view.Window.Close();
                 delay.SetResult(true);
                 view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
@@ -454,7 +688,7 @@ namespace CodexAccountSwitcher
                     return retry ? pending.Task : Task.FromResult<string>(null);
                 };
                 view.RoutingRetryDelay = token => Task.FromResult(0);
-                view.ShowQuotaPage(startup: true);
+                view.LoadAccountWorkspace(startup: true);
                 view.Window.Close();
                 pending.SetResult(Json.Encode(AstraSettings()));
                 view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
@@ -469,8 +703,8 @@ namespace CodexAccountSwitcher
                     int reads = 0, delays = 0, models = 0, retries = 0;
                     view.RoutingRead = (retry, token) => { reads++; if (retry) retries++; return Task.FromResult<string>(null); };
                     view.CodexModelsRead = (retry, token) => { models++; if (retry) retries++; return Task.FromResult<string>(null); };
-                    view.RoutingRetryDelay = token => { view.ShowQuotaPage(); return Task.FromResult(++delays); };
-                    view.ShowQuotaPage(startup: true);
+                    view.RoutingRetryDelay = token => { view.LoadAccountWorkspace(); return Task.FromResult(++delays); };
+                    view.LoadAccountWorkspace(startup: true);
                     Check(reads == 2 && models == 2 && delays == 1 && retries == 0 && !Field<bool>(view, "routingRefreshPending"));
                 }
                 finally { view.Window.Close(); }
@@ -578,7 +812,7 @@ namespace CodexAccountSwitcher
                     double y = editor.TranslatePoint(new Point(), scroll).Y;
                     Check(scroll.VerticalOffset > 0 && scroll.ScrollableWidth == 0 && y >= -1 && y + editor.ActualHeight <= scroll.ViewportHeight + 1);
                     CheckLimitSwitch(box, true);
-                    var title = Descendants<TextBlock>(editor).Single(t => t.Text == "副 Codex 文字任務設定");
+                    var title = Descendants<TextBlock>(editor).Single(t => t.Text == "副 Codex 文字模型");
                     var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent };
                     title.RaiseEvent(press);
                     Check(press.Handled && list.SelectedItem == selected);
@@ -603,20 +837,24 @@ namespace CodexAccountSwitcher
                     Buttons(editor).Single().RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                     view.Window.UpdateLayout();
                     var section = (Grid)view.Window.FindName("RoutingSection");
-                    Check(Math.Abs(section.TranslatePoint(new Point(), scroll).Y) < 2);
+                    Check(section.IsVisible && !scroll.IsVisible && view.Workspace.Current == Section.Routing);
                     Check(list.SelectedItem == selected && Field<Account>(view, "current") == current);
-                    Click(view, "AccountsNav");
+                    view.Workspace.Select(Section.Accounts);
                     view.Window.UpdateLayout();
+                    double previous = scroll.VerticalOffset;
                     Click(view, "ProfileRolesButton");
                     view.Window.UpdateLayout();
-                    Check(Math.Abs(section.TranslatePoint(new Point(), scroll).Y) < 2);
-                    scroll.ScrollToBottom();
+                    var routing = (ScrollViewer)view.Window.FindName("RoutingScroll");
+                    Check(routing.VerticalOffset == 0 && section.IsVisible);
+                    routing.ScrollToBottom();
                     view.Window.UpdateLayout();
-                    var tasks = (StackPanel)view.Window.FindName("BridgeTaskPanel");
-                    Check(tasks.TranslatePoint(new Point(0, tasks.ActualHeight), scroll).Y <= scroll.ViewportHeight + 1);
-                    Click(view, "AccountsNav");
+                    Check(routing.VerticalOffset == routing.ScrollableHeight && Button(view, "RoutingSave").IsVisible);
+                    view.Workspace.Select(Section.Tasks);
                     view.Window.UpdateLayout();
-                    Check(scroll.VerticalOffset == 0 && (string)effort.SelectedValue == "low" && list.SelectedItem == selected);
+                    Check(((Grid)view.Window.FindName("BridgeTaskPanel")).IsVisible && !section.IsVisible);
+                    view.Workspace.Select(Section.Accounts);
+                    view.Window.UpdateLayout();
+                    Check(scroll.VerticalOffset == previous && (string)effort.SelectedValue == "low" && list.SelectedItem == selected);
                 }
                 finally { view.Window.Close(); }
             });
@@ -819,34 +1057,35 @@ namespace CodexAccountSwitcher
                 var view = new MainView(true);
                 try
                 {
-                    Func<string, object> field = name => typeof(MainView).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
-                    var list = (ListBox)field("taskList");
-                    var detail = (TextBlock)field("taskDetails");
-                    var cancel = (Button)field("cancelTask");
+                    view.Workspace.Select(Section.Tasks);
+                    var list = (ListBox)view.Window.FindName("TaskList");
+                    var detail = (FrameworkElement)view.Window.FindName("TaskDetails");
+                    Func<TaskEntry> entry = () => (TaskEntry)detail.DataContext;
+                    var cancel = Button(view, "CancelTask");
                     var first = new BridgeTask { task_id = new string('a', 32), provider = "Claude Code", status = "queued" };
                     var second = new BridgeTask { task_id = new string('a', 31) + "b", provider = "Codex", status = "running",
                         requested_model = "astra", requested_reasoning_effort = "ultra", actual_model = "luna", actual_reasoning_effort = "low" };
-                    view.BindBridgeTasks(new[] { first, second });
-                    Check(detail.Text.Contains("Claude Code") && detail.Text.Contains("實際　未回報 · 未回報"));
+                    view.Tasks.Bind(new[] { first, second });
+                    Check(entry().Source.Contains("Claude Code") && entry().Actual == "未回報 · 未回報");
                     Check(cancel.Visibility == Visibility.Visible);
                     cancel.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-                    Check((string)field("confirmTaskId") == first.task_id);
+                    Check(view.Tasks.History.Confirmation == first.task_id);
                     list.SelectedIndex = 1;
-                    Check(field("confirmTaskId") == null);
+                    Check(view.Tasks.History.Confirmation == null);
                     var selected = list.SelectedItem;
                     second.progress = "使用工具中";
-                    view.BindBridgeTasks(new[] { second, first });
-                    Check(list.SelectedItem == selected && detail.Text.Contains(second.task_id) && detail.Text.Contains("使用工具中"));
-                    Check(detail.Text.Contains("astra · ultra") && detail.Text.Contains("luna · low"));
+                    view.Tasks.Bind(new[] { second, first });
+                    Check(list.SelectedItem == selected && entry().Id == second.task_id && entry().Progress == "使用工具中");
+                    Check(entry().Requested == "astra · ultra" && entry().Actual == "luna · low");
                     second.cancel_requested = true;
-                    view.BindBridgeTasks(new[] { second, first });
-                    Check(cancel.Visibility == Visibility.Collapsed && detail.Text.Contains("取消中"));
+                    view.Tasks.Bind(new[] { second, first });
+                    Check(cancel.Visibility == Visibility.Collapsed && entry().State == "取消中");
                     second.status = "failed";
                     second.error_summary = "已達額度上限";
-                    view.BindBridgeTasks(new[] { second });
-                    Check(cancel.Visibility == Visibility.Collapsed && detail.Text.Contains("已達額度上限"));
-                    view.BindBridgeTasks(new BridgeTask[0]);
-                    Check(list.Items.Count == 0 && detail.Text == "");
+                    view.Tasks.Bind(new[] { second });
+                    Check(cancel.Visibility == Visibility.Collapsed && entry().Error == "已達額度上限");
+                    view.Tasks.Bind(new BridgeTask[0]);
+                    Check(list.Items.Count == 0 && detail.DataContext == null && detail.Visibility == Visibility.Collapsed);
                 }
                 finally { view.Window.Close(); }
             });
@@ -959,8 +1198,8 @@ namespace CodexAccountSwitcher
                 {
                     var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(view.Window);
                     var bar = (Border)view.Window.FindName("RosterTitleBar");
-                    Check(ReferenceEquals(bar.Background, RosterTheme.Mist));
-                    Check(ReferenceEquals(bar.BorderBrush, RosterTheme.SoftGold));
+                    Check(ReferenceEquals(bar.Background, RosterTheme.Surface));
+                    Check(ReferenceEquals(bar.BorderBrush, RosterTheme.Line));
                     Check(chrome.CornerRadius.TopLeft == 10 && chrome.CaptionHeight > 0 && chrome.ResizeBorderThickness.Top > 0);
                     Check(chrome.GlassFrameThickness == new Thickness(0) && !chrome.UseAeroCaptionButtons);
                     Check(((TextBlock)view.Window.FindName("RosterVersion")).Text == "v" + RosterUpdate.Current);
@@ -985,15 +1224,15 @@ namespace CodexAccountSwitcher
                 {
                     var logo = (Image)view.Window.FindName("RosterLogo");
                     var icon = (System.Windows.Media.Imaging.BitmapSource)view.Window.Icon;
-                    Check(logo.Source.Width > logo.Width && logo.Width >= 128);
+                    Check(logo.Source.Width > logo.Width && logo.Width == 118 && logo.Height == logo.Width);
                     Check(LogicalTreeHelper.GetParent(logo) is StackPanel && view.Window.FindName("RosterHeaderIcon") == null);
                     Check(icon.PixelWidth == 32);
-                    Check(ReferenceEquals(view.Window.Background, RosterTheme.Cream));
+                    Check(ReferenceEquals(view.Window.Background, RosterTheme.Canvas));
                     Check(ReferenceEquals(Button(view, "AddButton").Background, RosterTheme.Primary));
                     new System.Windows.Interop.WindowInteropHelper(view.Window).EnsureHandle();
                     var dialog = (Window)typeof(MainView).GetMethod("CreateThemedDialog", BindingFlags.Instance | BindingFlags.NonPublic)
                         .Invoke(view, new object[] { "Preview", 430.0 });
-                    try { Check(ReferenceEquals(dialog.Icon, icon) && ReferenceEquals(dialog.Background, RosterTheme.Cream)); }
+                    try { Check(ReferenceEquals(dialog.Icon, icon) && ReferenceEquals(dialog.Background, RosterTheme.Canvas)); }
                     finally { dialog.Close(); }
                 }
                 finally { view.Window.Close(); }
@@ -1007,7 +1246,7 @@ namespace CodexAccountSwitcher
                     Check(!advanced.IsExpanded);
                     Check(view.Window.FindName("StopCodexButton") == null && view.Window.FindName("RefreshButton") == null);
                     Check(Button(view, "UsageButton").IsEnabled && Button(view, "OpenAppButton") != null);
-                    Check(Button(view, "DesktopControlButton").Content.ToString() == "桌面控制…");
+                    Check(Button(view, "DesktopControlButton").Content.ToString() == "連線設定…");
                     advanced.IsExpanded = true;
                     Check(Button(view, "ContinueDesktopButton") != null && Button(view, "IntegrationButton") != null);
                 }

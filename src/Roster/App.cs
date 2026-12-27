@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -19,171 +18,6 @@ using System.Windows.Threading;
 
 namespace CodexAccountSwitcher
 {
-    public static class RosterTheme
-    {
-        public static readonly Brush Primary = BrandBrush(0x5A4C8C);
-        public static readonly Brush Lavender = BrandBrush(0x8E7EC6);
-        public static readonly Brush Mist = BrandBrush(0xE8DEF5);
-        public static readonly Brush Gold = BrandBrush(0xB48257);
-        public static readonly Brush SoftGold = BrandBrush(0xD9B996);
-        public static readonly Brush Cream = BrandBrush(0xF9F2EA);
-        public static readonly Brush Surface = BrandBrush(0xFFFBF7);
-        public static readonly Brush Ink = BrandBrush(0x312644);
-        public static readonly Brush Muted = BrandBrush(0x5E536C);
-        public static readonly Brush Warning = BrandBrush(0x79472F);
-
-        private static Brush BrandBrush(int rgb)
-        {
-            var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
-            brush.Freeze();
-            return brush;
-        }
-    }
-
-    public abstract class AccountCard : INotifyPropertyChanged
-    {
-        public event PropertyChangedEventHandler PropertyChanged;
-        protected void NotifyPropertyChanged(string name)
-        {
-            var handler = PropertyChanged; if (handler != null) handler(this, new PropertyChangedEventArgs(name));
-        }
-
-        [System.Web.Script.Serialization.ScriptIgnore]
-        public FrameworkElement SecondarySettings { get; private set; }
-        internal void SetSecondarySettings(FrameworkElement settings)
-        {
-            SecondarySettings = settings;
-            NotifyPropertyChanged("SecondarySettings");
-        }
-    }
-
-    public sealed class AccountRow : AccountCard
-    {
-        public static readonly TimeSpan UsageMaxAge = TimeSpan.FromMinutes(1);
-        public Account Account { get; set; }
-        public int Priority { get; set; }
-        public string PriorityText { get { return "優先 " + Priority; } }
-        public string Name { get { return Account.DisplayName; } }
-        public string Initial { get { return Name.Substring(0, 1).ToUpperInvariant(); } }
-        public string Detail { get { return Account.Detail; } }
-        public string Workspace { get { return Account.WorkspaceDisplay; } }
-        public string Saved { get { return "儲存於 " + Account.SavedAt; } }
-        public string Status { get; set; }
-        public AccountUsage Usage { get; private set; }
-        // Exception.Message supplies a framework diagnostic when constructed with null.
-        private static readonly string MissingUserErrorMessage = new UserError(null).Message;
-        private string usageNote = "尚未查詢額度";
-        private bool signInRequired;
-        private bool Expired { get { return Usage != null && !Usage.IsFresh(DateTimeOffset.UtcNow, UsageMaxAge); } }
-        public string UsageNote
-        {
-            get
-            {
-                if (IsUsageRefreshing || !Expired) return usageNote;
-                return "上次資料已過期 · 更新於 " + Usage.FetchedAt.ToLocalTime().ToString("HH:mm:ss");
-            }
-        }
-        internal CancellationTokenSource BackgroundRead;
-        private DateTimeOffset retryAfter;
-        internal bool DueForRefresh(DateTimeOffset now)
-        {
-            return BackgroundRead == null && !IsUsageRefreshing && now >= retryAfter &&
-                (Usage == null || !Usage.IsFresh(now, UsageMaxAge - TimeSpan.FromSeconds(20)));
-        }
-        public bool IsUsageRefreshing { get; private set; }
-        public UsageAvailability Availability
-        { get { return Usage == null || IsUsageRefreshing ? UsageAvailability.Unknown : Usage.GetAvailability(DateTimeOffset.UtcNow, UsageMaxAge); } }
-        public string AvailabilityText
-        {
-            get
-            {
-                if (IsUsageRefreshing) return "查詢中";
-                if (signInRequired) return "需要重新登入";
-                return Availability == UsageAvailability.Available ? "額度可用" :
-                    Availability == UsageAvailability.Exhausted ? "額度已用完" : "狀態未知 · 請更新額度";
-            }
-        }
-        public Brush AvailabilityBrush
-        { get { return Availability == UsageAvailability.Available ? RosterTheme.Primary : Availability == UsageAvailability.Exhausted ? RosterTheme.Warning : RosterTheme.Muted; } }
-        public bool FiveHourAvailable { get { return Usage != null && Usage.FiveHour != null && Usage.FiveHour.RemainingPercent.HasValue; } }
-        public bool WeeklyAvailable { get { return Usage != null && Usage.Weekly != null && Usage.Weekly.RemainingPercent.HasValue; } }
-        public double FiveHourValue { get { return FiveHourAvailable ? Usage.FiveHour.RemainingPercent.Value : 0; } }
-        public double WeeklyValue { get { return WeeklyAvailable ? Usage.Weekly.RemainingPercent.Value : 0; } }
-        public string FiveHourText { get { return FiveHourAvailable ? "剩餘 " + FiveHourValue.ToString("0.#") + "%" : Usage == null ? "—" : Usage.FiveHour == null ? "未提供" : "資料異常"; } }
-        public string WeeklyText { get { return WeeklyAvailable ? "剩餘 " + WeeklyValue.ToString("0.#") + "%" : Usage == null ? "—" : Usage.Weekly == null ? "未提供" : "資料異常"; } }
-        public string FiveHourReset { get { return ResetText(Usage == null ? null : Usage.FiveHour); } }
-        public string WeeklyReset { get { return ResetText(Usage == null ? null : Usage.Weekly); } }
-        private static string ResetText(UsageWindow window)
-        {
-            if (window == null) return "";
-            if (!window.ResetsAt.HasValue) return "重設時間未提供";
-            if (window.ResetsAt.Value <= DateTimeOffset.UtcNow) return "已到重設時間，請更新額度";
-            return window.ResetsAt.Value.ToLocalTime().ToString("MM/dd HH:mm") + " 重設（本機時間）";
-        }
-        public void Notify()
-        {
-            bool stale = Usage == null || IsUsageRefreshing || Expired;
-            if (Lines != null && Lines.Any(line => line.Stale != stale))
-                Lines = Lines.Select(line => line.WithStale(stale)).ToArray();
-            NotifyPropertyChanged(null);
-        }
-        public QuotaLine[] Lines { get; private set; }
-        internal Action<QuotaLine> PrepareLine;
-        internal void UpdateLines()
-        {
-            Lines = Account == null ? new QuotaLine[0] : QuotaCard.FromAccount(Account, Status, Usage, UsageNote).Lines;
-            foreach (var line in Lines)
-            {
-                line.Title = Name + " · " + line.Label;
-                if (PrepareLine != null) PrepareLine(line);
-            }
-            Notify();
-        }
-        public void BeginUsage()
-        {
-            if (BackgroundRead != null) BackgroundRead.Cancel();
-            IsUsageRefreshing = true;
-            usageNote = Usage == null ? "正在查詢…" : "正在更新…（目前顯示上次資料）";
-            Notify();
-        }
-        public void SetUsage(AccountUsage usage)
-        {
-            Usage = usage;
-            IsUsageRefreshing = false;
-            signInRequired = false;
-            var now = DateTimeOffset.UtcNow;
-            retryAfter = usage.IsFresh(now, UsageMaxAge) ? default(DateTimeOffset) : now.AddSeconds(30);
-            usageNote = (usage.HasMalformedData ? "額度資料異常 · " : usage.FiveHour == null && usage.Weekly == null ? "服務未提供這兩種上限 · " : usage.FiveHour == null && usage.Weekly != null ? "僅提供每週上限，依每週額度判斷 · " : "") + "更新於 " + usage.FetchedAt.ToLocalTime().ToString("HH:mm:ss");
-            UpdateLines();
-        }
-        internal void UsageFailed(Exception error, CancellationToken token)
-        {
-            bool canceled = token.IsCancellationRequested || error is OperationCanceledException;
-            var userError = canceled ? null : error as UserError;
-            string message = userError == null ? null : userError.Message;
-            if (!canceled && (String.IsNullOrWhiteSpace(message) || message == MissingUserErrorMessage || message == UsageSession.Unavailable))
-                message = signInRequired ? null : UsageSession.Unavailable;
-            SetUsageFailure(message, canceled);
-        }
-        public void UsageFailed(string message)
-        {
-            SetUsageFailure(message, false);
-        }
-        private void SetUsageFailure(string message, bool canceled)
-        {
-            IsUsageRefreshing = false;
-            Usage = null;
-            retryAfter = DateTimeOffset.UtcNow.AddSeconds(30);
-            // An inconclusive retry cannot invalidate the previous sign-in instructions.
-            bool hasReason = !String.IsNullOrWhiteSpace(message) && message != MissingUserErrorMessage;
-            if (hasReason) signInRequired = message == UsageSession.SignInRequired;
-            if (signInRequired) message = "請按「＋ 新增帳號」，重新登入同一帳號並選擇同一工作區，再更新額度。";
-            else if (!hasReason) message = canceled ? "查詢已取消，請重新更新額度。" : "暫時無法查詢，請稍後重試。";
-            usageNote = message + (Lines != null && Lines.Length > 0 ? "（上次資料，已過期）" : "");
-            Notify();
-        }
-    }
-
     public sealed partial class MainView
     {
         public Window Window { get; private set; }
@@ -193,6 +27,8 @@ namespace CodexAccountSwitcher
         private Account current;
         private bool busy, demo;
         private CancellationTokenSource cancellation;
+        internal readonly Workspace Workspace;
+        internal readonly TaskMonitor Tasks;
         private readonly DispatcherTimer freshnessTimer;
         private readonly DispatcherTimer monitorTimer;
         private readonly DispatcherTimer desktopStartupTimer;
@@ -216,7 +52,9 @@ namespace CodexAccountSwitcher
         private void Click(string name, RoutedEventHandler handler) { Element<Button>(name).Click += handler; }
         private ListBox List { get { return Element<ListBox>("AccountList"); } }
         private Account Selected { get { var row = List.SelectedItem as AccountRow; return row == null ? null : row.Account; } }
-        public MainView(bool demoMode, bool afterUpdate = false)
+        public MainView(bool demoMode, bool afterUpdate = false) : this(demoMode, afterUpdate, null) { }
+
+        internal MainView(bool demoMode, bool afterUpdate, Func<CancellationToken, string, Task<string>> taskRead)
         {
             demo = demoMode;
             home = Installation.CodexHome;
@@ -224,44 +62,14 @@ namespace CodexAccountSwitcher
             using (var source = typeof(MainView).Assembly.GetManifestResourceStream("MainWindow.xaml")) Window = (Window)XamlReader.Load(source);
             Window.Icon = LoadArtwork("RosterIcon.ico", 32);
             Element<Image>("RosterLogo").Source = LoadArtwork("RosterLogo.png");
+            Tasks = new TaskMonitor(Window, demo ? taskRead : BridgeQuotaReader.RosterTasksAsync);
+            Workspace = new Workspace(Window, SetQuotaPolling, Tasks.SetActive);
             InitializeQuotaPage();
             InitializeBudgetAlerts();
             InitializeRoutingPage();
-            Element<TextBlock>("RosterVersion").Text = "v" + RosterUpdate.Current;
-            Click("CheckUpdateButton", CheckUpdate);
-            Click("CaptionMinimizeButton", delegate { SystemCommands.MinimizeWindow(Window); });
-            Click("CaptionMaximizeButton", delegate
-            {
-                if (Window.WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(Window);
-                else SystemCommands.MaximizeWindow(Window);
-            });
-            Click("CaptionCloseButton", delegate { SystemCommands.CloseWindow(Window); });
-            Window.Height = Math.Min(Window.Height, Math.Max(Window.MinHeight, SystemParameters.WorkArea.Height - 24));
-            List.SelectionChanged += (sender, e) => { if (e.OriginalSource == List) UpdateButtons(); };
-            Click("UsageButton", async delegate {
-                await Task.WhenAll(RunManual(async delegate { Refresh(); await RefreshUsage(); }),
-                    UpdateQuotaPage(true), RefreshBudget());
-            });
-            Click("SaveButton", async delegate { await RunManual(async delegate { SaveCurrent(); await RefreshUsage(); }); });
-            Click("RenameButton", async delegate { await RunManual(delegate { Rename(); return Task.FromResult(0); }); });
-            Click("RemoveButton", async delegate { await RunManual(delegate { Remove(); return Task.FromResult(0); }); });
-            Click("MoveUpButton", async delegate { await RunManual(delegate { MoveSelected(-1); return Task.FromResult(0); }); });
-            Click("MoveDownButton", async delegate { await RunManual(delegate { MoveSelected(1); return Task.FromResult(0); }); });
-            Click("SelectPriorityButton", delegate { Guard(SelectPriority); });
-            Click("AddButton", async delegate { await RunManual(AddAccount); });
-            Click("SwitchButton", async delegate { if (Selected != null) { string raw = Selected.Auth; await RunManual(() => Switch(raw)); } });
-            Click("RestoreButton", async delegate { if (vault != null && vault.Data.PreviousAuth != null) { string raw = vault.Data.PreviousAuth; await RunManual(() => Switch(raw, true)); } });
-            Click("OpenAppButton", async delegate { await RunManual(OpenCodexApp, preserveMonitoring: true); });
-            Click("CancelButton", async delegate { if (cancellation != null) cancellation.Cancel(); else await SetMonitoring(false); });
-            Click("BrowserButton", delegate { Guard(OpenBrowser); });
-            Click("RuntimeButton", async delegate { await InspectRuntimes(); });
-            Click("RetireBackendButton", async delegate { await RunManual(TerminateRetiringBackend, preserveMonitoring: true); });
-            Click("DesktopControlButton", delegate { Guard(ShowDesktopControl); });
-            Click("IntegrationButton", delegate { Guard(ShowIntegration); });
-            Element<CheckBox>("MonitorCheck").Checked += async delegate { if (!suppressMonitorChange) await SetMonitoring(true); };
-            Element<CheckBox>("MonitorCheck").Unchecked += async delegate { if (!suppressMonitorChange) await SetMonitoring(false); };
-            Element<CheckBox>("InterruptCheck").Click += delegate { Guard(delegate { if (vault != null) { vault.Data.AllowInterrupt = Element<CheckBox>("InterruptCheck").IsChecked == true; vault.Save(); } }); };
-            Click("ContinueDesktopButton", async delegate { await ToggleContinuation(); });
+            InitializeWindow();
+            InitializeAccountActions();
+            InitializeDesktopActions();
             Window.Closing += async delegate(object sender, System.ComponentModel.CancelEventArgs args)
             {
                 if (closing) return;
@@ -282,12 +90,12 @@ namespace CodexAccountSwitcher
                     await automatic.StopAsync(true); Window.Close();
                 }
             };
-            // Only refresh snapshot labels. This does not query accounts or switch logins.
+            // Refresh local labels and the shared desktop indicator only while visible.
             freshnessTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             freshnessTimer.Tick += async delegate
             {
-                foreach (AccountRow row in List.Items) row.Notify();
-                UpdateRecommendation();
+                if (!Workspace.Active) return;
+                if (Workspace.Current == Section.Accounts) UpdateFreshness();
                 if (++desktopConnectionRefreshTicks >= 10)
                 {
                     desktopConnectionRefreshTicks = 0;
@@ -298,27 +106,99 @@ namespace CodexAccountSwitcher
             monitorTimer.Tick += async delegate { await MonitorTick(); };
             desktopStartupTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             desktopStartupTimer.Tick += async delegate { await TryStartDesktopAutomatically(); };
-            Window.Loaded += delegate { freshnessTimer.Start(); };
-            Window.Closed += delegate { freshnessTimer.Stop(); monitorTimer.Stop(); desktopStartupTimer.Stop(); desktopStartupLifetime.Cancel(); };
-            if (demo) { LoadDemo(); ShowQuotaPage(); }
-            else Window.Loaded += async delegate
-            {
-                Guard(delegate { desktop = Installation.DesktopExe(); vault = new Vault(storage); CreateAutomatic(); runtimes.Desktop.InitializeControlPreference(); Refresh(); });
-                ShowQuotaPage(startup: true);
-                await RefreshContinuationCompatibility();
-                if (continuation != null) await continuation.RecoverPendingAsync();
-                if (continuation != null && continuation.WaitingForQuotaSourceId != null &&
-                    (!vault.Data.AutoMonitorEnabled || !DesktopContinuationEnabled))
-                    await continuation.CancelAsync();
-                if (desktopStartupLifetime.IsCancellationRequested || closing) return;
-                if (runtimes != null) await RefreshDesktopControlState();
-                if (desktopStartupLifetime.IsCancellationRequested || closing) return;
-                if (!afterUpdate && runtimes != null) { desktopStartupTimer.Start(); await TryStartDesktopAutomatically(); }
-                if (desktopStartupLifetime.IsCancellationRequested || closing) return;
-                await RefreshUsage();
-                if (desktopStartupLifetime.IsCancellationRequested || closing) return;
-                if (vault != null && vault.Data.AutoMonitorEnabled) await SetMonitoring(true);
+            Window.Closed += delegate {
+                closing = true;
+                freshnessTimer.Stop();
+                monitorTimer.Stop();
+                desktopStartupTimer.Stop();
+                desktopStartupLifetime.Cancel();
             };
+            if (demo) { LoadDemo(); LoadAccountWorkspace(); }
+            // Loaded may repeat after a theme/template change. Initialize the
+            // vault, background services and their subscriptions exactly once.
+            RoutedEventHandler start = null;
+            start = async delegate {
+                Window.Loaded -= start;
+                freshnessTimer.Start();
+                if (!demo) await StartServices(afterUpdate);
+            };
+            Window.Loaded += start;
+        }
+
+        private void InitializeWindow()
+        {
+            Element<TextBlock>("RosterVersion").Text = "v" + RosterUpdate.Current;
+            Click("CheckUpdateButton", CheckUpdate);
+            Click("CaptionMinimizeButton", delegate { SystemCommands.MinimizeWindow(Window); });
+            Click("CaptionMaximizeButton", delegate
+            {
+                if (Window.WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(Window);
+                else SystemCommands.MaximizeWindow(Window);
+            });
+            Click("CaptionCloseButton", delegate { SystemCommands.CloseWindow(Window); });
+            Window.Width = Math.Min(Window.Width, Math.Max(Window.MinWidth, SystemParameters.WorkArea.Width - 24));
+            Window.Height = Math.Min(Window.Height, Math.Max(Window.MinHeight, SystemParameters.WorkArea.Height - 24));
+        }
+
+        private void InitializeAccountActions()
+        {
+            List.SelectionChanged += (sender, e) => { if (e.OriginalSource == List) UpdateButtons(); };
+            Click("UsageButton", async delegate {
+                await Task.WhenAll(RunManual(async delegate { Refresh(); await RefreshUsage(); }),
+                    UpdateQuotaPage(true), RefreshBudget());
+            });
+            Click("SaveButton", async delegate { await RunManual(async delegate { SaveCurrent(); await RefreshUsage(); }); });
+            Click("RenameButton", async delegate { await RunManual(delegate { Rename(); return Task.FromResult(0); }); });
+            Click("RemoveButton", async delegate { await RunManual(delegate { Remove(); return Task.FromResult(0); }); });
+            Click("MoveUpButton", async delegate { await RunManual(delegate { MoveSelected(-1); return Task.FromResult(0); }); });
+            Click("MoveDownButton", async delegate { await RunManual(delegate { MoveSelected(1); return Task.FromResult(0); }); });
+            Click("SelectPriorityButton", delegate { Guard(SelectPriority); });
+            Click("AddButton", async delegate { await RunManual(AddAccount); });
+            Click("SwitchButton", async delegate { if (Selected != null) { string raw = Selected.Auth; await RunManual(() => Switch(raw)); } });
+            Click("RestoreButton", async delegate { if (vault != null && vault.Data.PreviousAuth != null) { string raw = vault.Data.PreviousAuth; await RunManual(() => Switch(raw, true)); } });
+            Click("CancelButton", async delegate { if (cancellation != null) cancellation.Cancel(); else await SetMonitoring(false); });
+            Click("BrowserButton", delegate { Guard(OpenBrowser); });
+        }
+
+        private void InitializeDesktopActions()
+        {
+            Click("OpenAppButton", async delegate { await RunManual(OpenCodexApp, preserveMonitoring: true); });
+            Click("RuntimeButton", async delegate { await InspectRuntimes(); });
+            Click("RetireBackendButton", async delegate { await RunManual(TerminateRetiringBackend, preserveMonitoring: true); });
+            Click("DesktopControlButton", delegate { Guard(ShowDesktopControl); });
+            Click("IntegrationButton", delegate { Guard(ShowIntegration); });
+            Element<CheckBox>("MonitorCheck").Checked += async delegate { if (!suppressMonitorChange) await SetMonitoring(true); };
+            Element<CheckBox>("MonitorCheck").Unchecked += async delegate { if (!suppressMonitorChange) await SetMonitoring(false); };
+            Element<CheckBox>("InterruptCheck").Click += delegate { Guard(delegate { if (vault != null) { vault.Data.AllowInterrupt = Element<CheckBox>("InterruptCheck").IsChecked == true; vault.Save(); } }); };
+            Click("ContinueDesktopButton", async delegate { await ToggleContinuation(); });
+        }
+
+        private async Task StartServices(bool afterUpdate)
+        {
+            Guard(delegate {
+                desktop = Installation.DesktopExe();
+                vault = new Vault(storage);
+                CreateAutomatic();
+                runtimes.Desktop.InitializeControlPreference();
+                Refresh();
+            });
+            StartBudgetAlerts();
+            LoadAccountWorkspace(startup: true);
+            await RefreshContinuationCompatibility();
+            if (continuation != null) await continuation.RecoverPendingAsync();
+            if (continuation != null && continuation.WaitingForQuotaSourceId != null &&
+                (!vault.Data.AutoMonitorEnabled || !DesktopContinuationEnabled))
+                await continuation.CancelAsync();
+            if (desktopStartupLifetime.IsCancellationRequested || closing) return;
+            if (runtimes != null) await RefreshDesktopControlState();
+            if (desktopStartupLifetime.IsCancellationRequested || closing) return;
+            if (!afterUpdate && runtimes != null) { desktopStartupTimer.Start(); await TryStartDesktopAutomatically(); }
+            if (desktopStartupLifetime.IsCancellationRequested || closing) return;
+            await RefreshUsage();
+            usageInitialized = true;
+            Workspace.SyncActivity();
+            if (desktopStartupLifetime.IsCancellationRequested || closing) return;
+            if (vault != null && vault.Data.AutoMonitorEnabled) await SetMonitoring(true);
         }
 
         private static BitmapFrame LoadArtwork(string resource, int width = 0)
@@ -417,9 +297,7 @@ namespace CodexAccountSwitcher
             bool requested = ContinuationRequested;
             var button = Element<Button>("ContinueDesktopButton");
             button.Content = requested ? "關閉自動續跑" : "開啟自動續跑";
-            button.Background = requested ? RosterTheme.Primary : RosterTheme.Surface;
-            button.Foreground = requested ? Brushes.White : RosterTheme.Primary;
-            button.BorderBrush = RosterTheme.Primary;
+            button.Foreground = requested ? RosterTheme.Ink : RosterTheme.Primary;
             button.ToolTip = "記住此開關；不會立即送出訊息。需版本相容、自動監看及受管桌面連線。";
             var label = Element<TextBlock>("ContinuationModeText");
             label.Text = !requested ? "自動續跑：已關閉" : continuationSupport == DesktopContinuationSupport.LocalWorkOnly ?
@@ -873,7 +751,7 @@ namespace CodexAccountSwitcher
                 {
                     deadline.CancelAfter(TimeSpan.FromSeconds(15));
                     var states = await runtimes.Desktop.InspectAsync(deadline.Token);
-                    if (!HasDesktopConnection(states)) throw new UserError("尚未確認桌面連線，可從「進階選項」檢查工作狀態。");
+                    if (!HasDesktopConnection(states)) throw new UserError("尚未確認桌面連線，可在「桌面控制」檢查工作狀態。");
                 }
                 Status("已連線至 Codex。");
             }
@@ -913,7 +791,7 @@ namespace CodexAccountSwitcher
         {
             var dialog = new Window { Title = title, Owner = Window, Width = width, Icon = Window.Icon,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
-                Background = RosterTheme.Cream, Foreground = RosterTheme.Ink, FontFamily = Window.FontFamily };
+                Background = RosterTheme.Canvas, Foreground = RosterTheme.Ink, FontFamily = Window.FontFamily };
             dialog.Resources[typeof(Button)] = Window.Resources[typeof(Button)];
             return dialog;
         }
@@ -1063,6 +941,7 @@ namespace CodexAccountSwitcher
             Element<Button>("MoveDownButton").IsEnabled &= List.SelectedIndex >= 0 && List.SelectedIndex < List.Items.Count - 1;
             if (demo)
                 foreach (string name in new[] { "AddButton", "SaveButton", "RenameButton", "RemoveButton", "SwitchButton", "RestoreButton" }) Element<Button>(name).IsEnabled = false;
+            Element<TextBlock>("SelectedAccount").Text = Selected == null ? "尚未選取帳號" : Selected.DisplayName;
             List.IsEnabled = operationsReady;
             bool autoRunning = automatic != null && automatic.IsRunning;
             Element<Button>("OpenAppButton").IsEnabled = !demo && runtimes != null && operationsReady && !autoRunning;
@@ -1093,7 +972,7 @@ namespace CodexAccountSwitcher
             Element<TextBlock>("CurrentName").Text = current == null ? "尚未登入或使用其他儲存方式" : current.Email;
             Element<TextBlock>("CurrentDetail").Text = current == null ? "可先使用「新增帳號」完成登入。" : current.Plan.ToUpperInvariant() + "  ·  本機快取；實際登入狀態請在 Codex 確認";
             bool loginChanged = previousId != (current == null ? null : current.Id);
-            if (loginChanged) secondaryAccountId = null;
+            if (loginChanged) roles = new AccountRoles(current == null ? null : current.Id, null);
             RebuildRows(vault.Data.Accounts, selectedId);
             if (loginChanged && (routingData != null || routingBusy)) RefreshRouting();
         }
@@ -1118,7 +997,7 @@ namespace CodexAccountSwitcher
             PlaceSecondarySettings();
             if (routingData != null) BindRoutingProfiles(routingData);
             List.SelectedItem = rows.FirstOrDefault(r => r.Account.Id == selectedId) ?? rows.FirstOrDefault(r => current == null || r.Account.Id != current.Id) ?? rows.FirstOrDefault();
-            Element<TextBlock>("AccountCount").Text = rows.Count + " 個已儲存帳號";
+            Element<TextBlock>("AccountCount").Text = "已儲存帳號  " + rows.Count;
             Element<StackPanel>("EmptyState").Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateButtons();
         }
@@ -1154,7 +1033,6 @@ namespace CodexAccountSwitcher
         {
             var recommended = RecommendedRow(DateTimeOffset.UtcNow);
             Element<Button>("SelectPriorityButton").IsEnabled = !OperationsBusy && recommended != null;
-            Element<TextBlock>("PriorityHint").Text = "越上方越優先 · 僅採用 1 分鐘內且未到重設時間的額度";
         }
         private void SelectPriority()
         {
@@ -1243,7 +1121,7 @@ namespace CodexAccountSwitcher
             var panel = new StackPanel { Margin = new Thickness(24) };
             panel.Children.Add(new TextBlock { Text = hint, Margin = new Thickness(0, 0, 0, 12), Foreground = RosterTheme.Muted });
             var input = new TextBox { Text = value, MaxLength = 60, FontSize = 16, Padding = new Thickness(8),
-                Background = RosterTheme.Surface, Foreground = RosterTheme.Ink, BorderBrush = RosterTheme.SoftGold };
+                Background = RosterTheme.Surface, Foreground = RosterTheme.Ink, BorderBrush = RosterTheme.Outline };
             panel.Children.Add(input);
             var save = new Button { Content = "儲存", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 15, 0, 0), Padding = new Thickness(24, 7, 24, 7) };
             save.Click += delegate { dialog.DialogResult = true; }; panel.Children.Add(save); dialog.Content = panel;
@@ -1297,7 +1175,7 @@ namespace CodexAccountSwitcher
             try
             {
                 Account target = Account.Parse(raw);
-                if (IsBudgetSecondaryPaused(target.Id)) throw new UserError("副帳號今日已暫停。可在「我的帳號」按「今天允許使用副帳號」再切換。");
+                if (IsBudgetSecondaryPaused(target.Id)) throw new UserError("副帳號今日已暫停。可在「帳號與額度」按「今天允許使用副帳號」再切換。");
                 string sourceRaw = Files.ReadAuth(Path.Combine(home, "auth.json"));
                 string sourceId = sourceRaw == null ? null : Account.Parse(sourceRaw).Id;
                 Installation.CheckConfig(home, target);
@@ -1351,16 +1229,11 @@ namespace CodexAccountSwitcher
             current.Label = "個人帳號"; work.Label = "工作帳號";
             Element<TextBlock>("CurrentName").Text = current.Email;
             Element<TextBlock>("CurrentDetail").Text = "PLUS  ·  示範資料";
-            var currentRow = new AccountRow { Account = current, PrepareLine = ApplyReset, Priority = 1, Status = "目前帳號" };
-            currentRow.SetUsage(new AccountUsage { FiveHour = new UsageWindow { RemainingPercent = 80, ResetsAt = DateTimeOffset.UtcNow.AddHours(3) }, Weekly = new UsageWindow { RemainingPercent = 60, ResetsAt = DateTimeOffset.UtcNow.AddDays(6) }, FetchedAt = DateTimeOffset.UtcNow });
-            var workRow = new AccountRow { Account = work, PrepareLine = ApplyReset, Priority = 2, Status = "已儲存" };
-            workRow.SetUsage(new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 90, ResetsAt = DateTimeOffset.UtcNow.AddDays(4) }, FetchedAt = DateTimeOffset.UtcNow });
-            List.ItemsSource = new[] { currentRow, workRow };
             ExampleBudget(current, work);
-            List.SelectedIndex = 1;
-            Element<TextBlock>("AccountCount").Text = "2 個已儲存帳號";
-            Element<StackPanel>("EmptyState").Visibility = Visibility.Collapsed;
-            Status("介面預覽：此畫面使用示範帳號。實際帳號會在開啟工具後讀取。");
+            RebuildRows(new[] { current, work }, work.Id);
+            ((AccountRow)List.Items[0]).SetUsage(new AccountUsage { FiveHour = new UsageWindow { RemainingPercent = 80, ResetsAt = DateTimeOffset.UtcNow.AddHours(3) }, Weekly = new UsageWindow { RemainingPercent = 60, ResetsAt = DateTimeOffset.UtcNow.AddDays(6) }, FetchedAt = DateTimeOffset.UtcNow });
+            ((AccountRow)List.Items[1]).SetUsage(new AccountUsage { Weekly = new UsageWindow { RemainingPercent = 90, ResetsAt = DateTimeOffset.UtcNow.AddDays(4) }, FetchedAt = DateTimeOffset.UtcNow });
+            Status("示範資料，變更不會寫入。");
             UpdateButtons();
         }
         public void Render(string output, bool waiting = false, bool routing = false, bool? secondaryLimit = null)
@@ -1377,12 +1250,14 @@ namespace CodexAccountSwitcher
             }
             if (demo && secondaryLimit.HasValue)
             {
+                codexModel.SelectedValue = "gpt-6.3-astra";
                 budgetLimit.IsChecked = secondaryLimit;
                 budgetLimit.IsEnabled = true;
                 budgetLimitNote.Text = "切換後立即儲存（示範）";
             }
+            if (routing) Workspace.Select(Section.Routing);
+            Window.ShowActivated = Window.ShowInTaskbar = false;
             Window.Show(); Window.UpdateLayout();
-            if (routing) ScrollToSection(Element<Grid>("RoutingSection"));
             if (demo && secondaryLimit.HasValue)
             {
                 var card = (ListBoxItem)List.ItemContainerGenerator.ContainerFromItem(secondaryCard);
@@ -1464,6 +1339,29 @@ namespace CodexAccountSwitcher
             { var app = new Application(); new MainView(true).Render(args[1]); return 0; }
             if (args.Length == 1 && args[0] == "--primary-budget-quota") return BridgeQuotaReader.PrintPrimary(true);
             if (args.Length == 1 && args[0] == "--primary-quota") return BridgeQuotaReader.PrintPrimary();
+            if (args.Length == 2 && (args[0] == "--preview-tasks" || args[0] == "--preview-desktop" || args[0] == "--preview-narrow"))
+            {
+                var app = new Application();
+                var view = new MainView(true);
+                if (args[0] == "--preview-tasks")
+                {
+                    view.Workspace.Select(Section.Tasks);
+                    double now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    view.Tasks.Bind(new[] {
+                        new BridgeTask { task_id = new string('a', 32), task_name = "檢查帳號額度與重設時間", agent_id = "codex-secondary", provider = "Codex",
+                            status = "running", progress = "正在整理測試結果", requested_model = "automatic", requested_reasoning_effort = "automatic",
+                            created_at = now - 80, started_at = now - 75, elapsed_seconds = 75 },
+                        new BridgeTask { task_id = new string('b', 32), task_name = "確認視窗配置", agent_id = "claude", provider = "Claude Code",
+                            status = "queued", created_at = now - 10, elapsed_seconds = 10 },
+                        new BridgeTask { task_id = new string('c', 32), task_name = "整理專案文件", agent_id = "antigravity", provider = "Google",
+                            status = "completed", created_at = now - 300, started_at = now - 299, ended_at = now - 120, elapsed_seconds = 179 }
+                    });
+                }
+                else if (args[0] == "--preview-desktop") view.Workspace.Select(Section.Desktop);
+                else { view.Window.Width = view.Window.MinWidth; view.Window.Height = view.Window.MinHeight; }
+                view.Render(args[1]);
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--preview-routing")
             { var app = new Application(); new MainView(true).Render(args[1], routing: true); return 0; }
             if (args.Length == 2 && (args[0] == "--preview-secondary-on" || args[0] == "--preview-secondary-off"))
@@ -1472,13 +1370,12 @@ namespace CodexAccountSwitcher
             {
                 var app = new Application();
                 var view = new MainView(true);
-                view.ShowQuotaPage();
                 ((Button)view.Window.FindName("BudgetPlan")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 view.Render(args[1]);
                 return 0;
             }
             if (args.Length == 2 && args[0] == "--preview-quota")
-            { var app = new Application(); var view = new MainView(true); view.ShowQuotaPage(); view.Render(args[1]); return 0; }
+            { var app = new Application(); var view = new MainView(true); view.Render(args[1]); return 0; }
             if (args.Length == 2 && args[0] == "--preview-wait")
             { var app = new Application(); new MainView(true).Render(args[1], true); return 0; }
             bool updated = args.Length == 1 && args[0] == "--updated";

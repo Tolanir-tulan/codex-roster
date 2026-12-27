@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:roster="clr-namespace:CodexAccountSwitcher;assembly=CodexRoster" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework" Title="Codex Roster" Width="1120" Height="1160" MinWidth="1040" MinHeight="710" WindowStartupLocation="CenterScreen" Background="{x:Static roster:RosterTheme.Cream}" FontFamily="Microsoft JhengHei UI, Segoe UI" FontSize="14" Foreground="{x:Static roster:RosterTheme.Ink}">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:roster="clr-namespace:CodexAccountSwitcher;assembly=CodexRoster" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework" Title="Codex Roster" Width="1152" Height="912" MinWidth="860" MinHeight="620" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display" WindowStartupLocation="CenterScreen" Background="{x:Static roster:RosterTheme.Canvas}" FontFamily="Microsoft JhengHei UI, Segoe UI" FontSize="14" Foreground="{x:Static roster:RosterTheme.Ink}">
   <shell:WindowChrome.WindowChrome>
     <shell:WindowChrome CaptionHeight="34" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="10" UseAeroCaptionButtons="False"/>
   </shell:WindowChrome.WindowChrome>
@@ -10,9 +10,9 @@
           <Border x:Name="FocusRing" BorderThickness="2" BorderBrush="Transparent" CornerRadius="8" Padding="4" Background="Transparent">
             <StackPanel Orientation="Horizontal">
               <ContentPresenter VerticalAlignment="Center" Margin="0,0,12,0"/>
-              <Border x:Name="Track" Width="48" Height="26" CornerRadius="13" BorderThickness="2" Padding="2"
+              <Border x:Name="Track" Width="42" Height="24" CornerRadius="12" BorderThickness="2" Padding="2"
                       Background="{x:Static roster:RosterTheme.Surface}" BorderBrush="{x:Static roster:RosterTheme.Muted}">
-                <Ellipse x:Name="Thumb" Width="18" Height="18" HorizontalAlignment="Left" Fill="{x:Static roster:RosterTheme.Muted}"/>
+                <Ellipse x:Name="Thumb" Width="16" Height="16" HorizontalAlignment="Left" Fill="{x:Static roster:RosterTheme.Muted}"/>
               </Border>
               <TextBlock x:Name="State" Text="已關閉" Foreground="{x:Static roster:RosterTheme.Ink}" Margin="8,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
@@ -48,9 +48,9 @@
         </Border>
       </ControlTemplate></Setter.Value></Setter>
       <Style.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Cream}"/></Trigger>
-        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Surface}"/></Trigger>
-        <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.SoftGold}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Canvas}"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Line}"/></Trigger>
       </Style.Triggers>
     </Style>
     <Style x:Key="MaximizeCaptionButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
@@ -72,23 +72,188 @@
       </Style.Triggers>
     </Style>
     <Style TargetType="Button">
-      <Setter Property="Background" Value="{x:Static roster:RosterTheme.Surface}"/><Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
-      <Setter Property="Padding" Value="17,11"/><Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.SoftGold}"/><Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="B" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.78"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.42"/></Trigger></ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
+      <Setter Property="Background" Value="{x:Static roster:RosterTheme.Surface}"/>
+      <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
+      <Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Outline}"/>
+      <Setter Property="Padding" Value="14,8"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Frame" Background="{TemplateBinding Background}" CornerRadius="6"
+                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/>
+              <Setter TargetName="Frame" Property="Opacity" Value=".85"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="Opacity" Value=".68"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
     </Style>
-    <Style TargetType="ListBoxItem">
-      <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,10"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="B" Background="{x:Static roster:RosterTheme.Surface}" BorderBrush="{x:Static roster:RosterTheme.SoftGold}" BorderThickness="1" CornerRadius="12" Padding="20,16"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/><Setter TargetName="B" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="{x:Static roster:RosterTheme.Primary}"/>
+      <Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="Compact" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style x:Key="Link" TargetType="Button" BasedOn="{StaticResource Compact}">
+      <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Primary}"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="Sheet" TargetType="Border">
+      <Setter Property="Background" Value="{x:Static roster:RosterTheme.Surface}"/>
+      <Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="9"/>
+      <Setter Property="Padding" Value="18,14"/>
+      <Setter Property="Margin" Value="0,0,0,10"/>
+    </Style>
+    <Style x:Key="Heading" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="24"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="Subheading" TargetType="TextBlock" BasedOn="{StaticResource Heading}">
+      <Setter Property="FontSize" Value="16"/>
+    </Style>
+    <Style x:Key="Note" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Muted}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Style.Triggers>
+        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="Role" TargetType="TextBlock">
+      <Setter Property="Text" Value="{Binding Role}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Primary}"/>
+      <Setter Property="Margin" Value="0,0,10,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Style.Triggers>
+        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="CardItem" TargetType="ListBoxItem">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
+      <Setter Property="Padding" Value="18,13"/>
+      <Setter Property="Margin" Value="0,0,0,10"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="Frame" Style="{StaticResource Sheet}" Padding="{TemplateBinding Padding}" Margin="0">
+            <ContentPresenter/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style x:Key="NavItem" TargetType="ListBoxItem">
+      <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Muted}"/>
+      <Setter Property="Margin" Value="0,0,0,5"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="Frame" Background="Transparent" CornerRadius="7" BorderThickness="1" BorderBrush="Transparent" Padding="12,11">
+            <StackPanel Orientation="Horizontal">
+              <Path Width="20" Height="20" StrokeThickness="1.55" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                    Stroke="{TemplateBinding Foreground}" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"/>
+              <ContentPresenter Margin="12,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Canvas}"/></Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/>
+              <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Primary}"/>
+              <Setter Property="FontWeight" Value="SemiBold"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style x:Key="PaneScroll" TargetType="ScrollViewer">
+      <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="CanContentScroll" Value="False"/>
+      <Setter Property="Focusable" Value="False"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="MinHeight" Value="34"/>
+      <Setter Property="MaxDropDownHeight" Value="320"/>
+      <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
+      <Setter Property="ItemContainerStyle"><Setter.Value>
+        <Style TargetType="ComboBoxItem">
+          <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
+          <Setter Property="Template"><Setter.Value>
+            <ControlTemplate TargetType="ComboBoxItem">
+              <Border x:Name="Row" Background="Transparent" CornerRadius="5" Padding="10,9">
+                <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" TextWrapping="Wrap"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{x:Static roster:RosterTheme.Canvas}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+                <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Row" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value></Setter>
+        </Style>
+      </Setter.Value></Setter>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ComboBox">
+          <Grid>
+            <Border x:Name="Frame" Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Outline}" CornerRadius="6">
+              <DockPanel Margin="10,6">
+                <Path DockPanel.Dock="Right" Data="M0,0 L5,5 L10,0" StrokeThickness="1.6" Stroke="{x:Static roster:RosterTheme.Primary}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                <TextBlock Text="{Binding SelectedItem, RelativeSource={RelativeSource TemplatedParent}}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
+            <ToggleButton Focusable="False" ClickMode="Press" Cursor="Hand" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+              <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate></ToggleButton.Template>
+            </ToggleButton>
+            <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" VerticalOffset="3" IsOpen="{TemplateBinding IsDropDownOpen}">
+              <Border Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Lavender}" CornerRadius="9" Padding="4"
+                      Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" CanContentScroll="False">
+                  <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                </ScrollViewer>
+              </Border>
+            </Popup>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
+            <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
     </Style>
   </Window.Resources>
   <Grid>
-    <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="215"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-    <Border Grid.RowSpan="2" Grid.ColumnSpan="2" Panel.ZIndex="1" IsHitTestVisible="False" BorderBrush="{x:Static roster:RosterTheme.SoftGold}">
+    <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="184"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="2" Panel.ZIndex="1" IsHitTestVisible="False" BorderBrush="{x:Static roster:RosterTheme.Line}">
       <Border.Style><Style TargetType="Border">
         <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/>
         <Style.Triggers>
@@ -98,14 +263,14 @@
         </Style.Triggers>
       </Style></Border.Style>
     </Border>
-    <Border x:Name="RosterTitleBar" Grid.ColumnSpan="2" Background="{x:Static roster:RosterTheme.Mist}" BorderBrush="{x:Static roster:RosterTheme.SoftGold}" BorderThickness="0,0,0,1">
+    <Border x:Name="RosterTitleBar" Grid.ColumnSpan="2" Background="{x:Static roster:RosterTheme.Surface}" BorderBrush="{x:Static roster:RosterTheme.Line}" BorderThickness="0,0,0,1">
         <Grid Margin="14,0,6,0">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Image Source="{Binding Icon, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" Width="18" Height="18" Margin="0,0,8,0"/>
             <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" VerticalAlignment="Center" Foreground="{x:Static roster:RosterTheme.Primary}" FontSize="13" FontWeight="SemiBold"/>
           </StackPanel>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-            <TextBlock x:Name="UpdateStatus" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="12" Foreground="{x:Static roster:RosterTheme.Muted}"/>
+            <TextBlock x:Name="UpdateStatus" MaxWidth="420" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="12" Foreground="{x:Static roster:RosterTheme.Muted}"/>
             <Button x:Name="CheckUpdateButton" Style="{StaticResource CaptionButton}" Width="94" Content="檢查更新" AutomationProperties.Name="檢查更新" FontSize="13" FontWeight="SemiBold"/>
             <Button x:Name="CaptionMinimizeButton" Style="{StaticResource CaptionButton}" ToolTip="最小化" AutomationProperties.Name="最小化">
               <Path Width="12" Height="12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type Button}}}" StrokeThickness="1.2" Data="M 1,7 L 11,7"/>
@@ -128,299 +293,384 @@
           </StackPanel>
         </Grid>
     </Border>
-    <Border Grid.Row="1" Background="{x:Static roster:RosterTheme.Mist}" BorderBrush="{x:Static roster:RosterTheme.SoftGold}" BorderThickness="0,0,1,0">
-      <Grid Margin="26,34,22,27">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Border Grid.Row="1" Background="{x:Static roster:RosterTheme.Surface}" BorderBrush="{x:Static roster:RosterTheme.Line}" BorderThickness="0,0,1,0">
+      <Grid Margin="14,12,14,18">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <StackPanel>
-          <Image x:Name="RosterLogo" Width="142" Height="142" Margin="0,0,0,18" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="Codex Roster"/>
-          <Button x:Name="AccountsNav" Content="我的帳號" Background="{x:Static roster:RosterTheme.Primary}" Foreground="White" BorderThickness="0" Padding="14,13" FontWeight="SemiBold"/>
-          <TextBlock x:Name="AccountCount" Text="0 個已儲存帳號" Foreground="{x:Static roster:RosterTheme.Muted}" Margin="14,14,0,0" FontSize="12"/>
+          <Image x:Name="RosterLogo" Width="118" Height="118" Margin="0,0,0,14" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="Codex Roster"/>
+          <ListBox x:Name="Navigation" ItemContainerStyle="{StaticResource NavItem}" AutomationProperties.Name="工作區導覽"
+                   Background="Transparent" BorderThickness="0" Padding="0" KeyboardNavigation.TabNavigation="Once">
+            <ListBox.Template><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></ListBox.Template>
+            <ListBoxItem x:Name="AccountsNav" Content="帳號與額度" ToolTip="帳號與額度  (Ctrl+1)"
+                         Tag="M 10,2 A 3.5,3.5 0 1 1 9.99,2 M 3,18 V 16 Q 3,12 10,12 Q 17,12 17,16 V 18 Z"/>
+            <ListBoxItem x:Name="RoutingNav" Content="派送規則" ToolTip="派送規則  (Ctrl+2)"
+                         Tag="M 3,3 H 8 V 8 H 3 Z M 12,12 H 17 V 17 H 12 Z M 5.5,8 V 14.5 H 12 M 11,5.5 H 17 M 14,2.5 L 17,5.5 L 14,8.5"/>
+            <ListBoxItem x:Name="TasksNav" Content="任務監控" ToolTip="任務監控  (Ctrl+3)"
+                         Tag="M 2,5 L 4,7 L 7,3 M 10,5 H 18 M 2,11 L 4,13 L 7,9 M 10,11 H 18 M 10,17 H 18"/>
+            <ListBoxItem x:Name="DesktopNav" Content="桌面控制" ToolTip="桌面控制  (Ctrl+4)"
+                         Tag="M 2,3 H 18 V 14 H 2 Z M 10,14 V 18 M 6,18 H 14"/>
+          </ListBox>
         </StackPanel>
         <StackPanel Grid.Row="2">
-          <TextBlock Text="只在這台電腦保存" Foreground="{x:Static roster:RosterTheme.Primary}" FontWeight="SemiBold" Margin="0,0,0,8"/>
-          <TextBlock Text="使用 Windows 使用者加密，&#10;不需要提供密碼給本工具。" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="12" LineHeight="22" TextWrapping="Wrap"/>
-          <Border Height="1" Background="{x:Static roster:RosterTheme.Gold}" Margin="0,21,0,16"/>
-          <TextBlock x:Name="RosterVersion" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="11"/>
+          <TextBlock x:Name="DesktopControlStatusText" Text="正在檢查桌面連線…" Style="{StaticResource Note}" FontSize="12" Margin="4,0,4,10"/>
+          <Button x:Name="OpenAppButton" Content="開啟 Codex" FontWeight="SemiBold"/>
+          <Border Height="1" Background="{x:Static roster:RosterTheme.Line}" Margin="0,18,0,14"/>
+          <TextBlock x:Name="RosterVersion" Style="{StaticResource Note}" FontSize="12" Margin="4,0"/>
         </StackPanel>
       </Grid>
     </Border>
-    <Grid x:Name="AccountsPage" Grid.Row="1" Grid.Column="1" Margin="32,31,32,25">
-      <Grid.Resources>
-        <DataTemplate x:Key="QuotaLineTemplate">
-          <Grid Margin="0,13,0,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="175"/><ColumnDefinition Width="*"/><ColumnDefinition Width="85"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBlock Text="{Binding DisplayLabel}" ToolTip="{Binding DisplayLabel}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13"/>
-            <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BarValue, Mode=OneWay}" Visibility="{Binding Known, Converter={StaticResource VisibleWhenTrue}}" Height="7" VerticalAlignment="Center" Background="{x:Static roster:RosterTheme.Mist}" Foreground="{Binding Color}" BorderThickness="0"/>
-            <TextBlock Grid.Column="2" Text="{Binding Percent}" FontWeight="SemiBold" FontSize="15" Foreground="{Binding Color}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-            <Button Grid.Column="3" Content="{Binding ResetText}" IsEnabled="{Binding Editable}" ToolTip="編輯預計重置時間" Foreground="{x:Static roster:RosterTheme.Primary}" Padding="10,6" FontSize="13" Margin="16,0,0,0" MinWidth="154" VerticalAlignment="Center"/>
-          </Grid>
-        </DataTemplate>
-        <Style TargetType="ComboBox">
-          <Setter Property="MinHeight" Value="38"/>
-          <Setter Property="MaxDropDownHeight" Value="320"/>
-          <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
-          <Setter Property="ItemContainerStyle"><Setter.Value>
-            <Style TargetType="ComboBoxItem">
-              <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
-              <Setter Property="Template"><Setter.Value>
-                <ControlTemplate TargetType="ComboBoxItem">
-                  <Border x:Name="Row" Background="Transparent" CornerRadius="5" Padding="10,9">
-                    <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" TextWrapping="Wrap"/>
-                  </Border>
-                  <ControlTemplate.Triggers>
-                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{x:Static roster:RosterTheme.Cream}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
-                    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Row" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger>
-                  </ControlTemplate.Triggers>
-                </ControlTemplate>
-              </Setter.Value></Setter>
-            </Style>
-          </Setter.Value></Setter>
-          <Setter Property="Template"><Setter.Value>
-            <ControlTemplate TargetType="ComboBox">
-              <Grid>
-                <Border x:Name="Frame" Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.SoftGold}" CornerRadius="8">
-                  <DockPanel Margin="11,8">
-                    <Path DockPanel.Dock="Right" Data="M0,0 L5,5 L10,0" StrokeThickness="1.6" Stroke="{x:Static roster:RosterTheme.Primary}" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                    <TextBlock Text="{Binding SelectedItem, RelativeSource={RelativeSource TemplatedParent}}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+    <Grid Grid.Row="1" Grid.Column="1">
+      <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid x:Name="AccountsPage" Margin="24,18,16,0">
+        <Grid.Resources>
+          <DataTemplate x:Key="QuotaLineTemplate">
+            <Grid Margin="0,5,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="150"/><ColumnDefinition/><ColumnDefinition Width="78"/><ColumnDefinition Width="174"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="{Binding DisplayLabel}" ToolTip="{Binding DisplayLabel}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13"/>
+              <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BarValue, Mode=OneWay}"
+                           Visibility="{Binding Known, Converter={StaticResource VisibleWhenTrue}}" Height="6" VerticalAlignment="Center"
+                           Background="{x:Static roster:RosterTheme.Canvas}" Foreground="{Binding Color}">
+                <ProgressBar.Template><ControlTemplate TargetType="ProgressBar">
+                  <Grid>
+                    <Border x:Name="PART_Track" CornerRadius="3" Background="{TemplateBinding Background}"/>
+                    <Border x:Name="PART_Indicator" HorizontalAlignment="Left" CornerRadius="3" Background="{TemplateBinding Foreground}"/>
+                  </Grid>
+                </ControlTemplate></ProgressBar.Template>
+              </ProgressBar>
+              <TextBlock Grid.Column="2" Text="{Binding Percent}" FontWeight="SemiBold" Foreground="{Binding Color}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+              <Button Grid.Column="3" Content="{Binding ResetText}" IsEnabled="{Binding Editable}" Style="{StaticResource Link}"
+                      Margin="14,0,0,0" Padding="6,4" VerticalAlignment="Center" ToolTip="編輯預計重設時間（本機時間）">
+                <Button.ContentTemplate><DataTemplate>
+                  <DockPanel>
+                    <Path DockPanel.Dock="Right" Data="M2,9 L9,2 12,5 5,12 1,13 Z M7,4 L10,7" Width="14" Height="14"
+                          StrokeThickness="1.2" Stroke="{x:Static roster:RosterTheme.Primary}" VerticalAlignment="Center" Margin="7,0,0,0"/>
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                   </DockPanel>
-                </Border>
-                <ToggleButton Focusable="False" ClickMode="Press" Cursor="Hand" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
-                  <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate></ToggleButton.Template>
-                </ToggleButton>
-                <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" VerticalOffset="3" IsOpen="{TemplateBinding IsDropDownOpen}">
-                  <Border Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Lavender}" CornerRadius="9" Padding="4"
-                          Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" CanContentScroll="False">
-                      <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
-                    </ScrollViewer>
-                  </Border>
-                </Popup>
-              </Grid>
-              <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
-                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
-                <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger>
-                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
-              </ControlTemplate.Triggers>
-            </ControlTemplate>
-          </Setter.Value></Setter>
-        </Style>
-      </Grid.Resources>
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <Grid Margin="0,0,0,18">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <TextBlock Text="我的帳號" FontSize="26" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        <StackPanel Grid.Column="1" Orientation="Horizontal">
-          <Button x:Name="BudgetPlan" Content="額度規劃" Margin="0,0,10,0"/>
-          <Button x:Name="UsageButton" Content="更新全部額度" ToolTip="重新整理帳號、額度及規劃"/>
-        <Button x:Name="AddButton" Content="＋ 新增帳號" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0" Background="{x:Static roster:RosterTheme.Primary}" Foreground="White" BorderBrush="{x:Static roster:RosterTheme.Primary}"/>
-        </StackPanel>
-      </Grid>
-      <ScrollViewer x:Name="AccountsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
-        <StackPanel Margin="0,0,8,0">
-      <StackPanel Margin="0,10,0,18">
-        <TextBlock x:Name="QuotaStatus" Foreground="{x:Static roster:RosterTheme.Muted}" TextWrapping="Wrap"/>
-        <TextBlock x:Name="BudgetStatus" Margin="0,10,0,0" Foreground="{x:Static roster:RosterTheme.Muted}" TextWrapping="Wrap"/>
-        <Button x:Name="BudgetAllow" Content="今天允許使用副帳號" HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="Collapsed"/>
-      </StackPanel>
-          <StackPanel x:Name="BudgetPanel" Visibility="Collapsed" Margin="0,0,8,14">
-            <TextBlock Text="額度規劃" FontSize="20" FontWeight="SemiBold"/>
-            <TextBlock Text="點選下方各列時間即可編輯。預計重置時間使用本機時間。手動設定優先，清除或到期後改用系統回報。實際額度以 API 為準。" TextWrapping="Wrap" Foreground="{x:Static roster:RosterTheme.Muted}" Margin="0,6,0,0"/>
-            <StackPanel x:Name="BudgetEditors"/>
+                </DataTemplate></Button.ContentTemplate>
+              </Button>
+            </Grid>
+          </DataTemplate>
+        </Grid.Resources>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,10,14">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button x:Name="BudgetPlan" Content="額度規劃" Margin="0,0,8,0"/>
+            <Button x:Name="UsageButton" Content="更新額度" ToolTip="更新所有帳號、代理額度及每日規劃"/>
+            <Button x:Name="AddButton" Content="＋ 新增帳號" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"/>
           </StackPanel>
-      <Border Background="{x:Static roster:RosterTheme.Surface}" BorderBrush="{x:Static roster:RosterTheme.SoftGold}" BorderThickness="1" CornerRadius="14" Padding="23,19" Margin="0,0,0,24">
-        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <StackPanel>
-            <TextBlock Text="目前的本機登入" FontSize="12" Foreground="{x:Static roster:RosterTheme.Muted}" Margin="0,0,0,8"/>
-            <TextBlock x:Name="CurrentName" Text="讀取中…" FontSize="19" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-            <TextBlock x:Name="CurrentDetail" Text="" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
-          </StackPanel>
-          <Button x:Name="SaveButton" Grid.Column="1" Content="儲存目前帳號" VerticalAlignment="Center" Margin="16,0,0,0"/>
-        </Grid>
-      </Border>
-      <Grid Margin="0,0,0,12">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <TextBlock Text="已儲存帳號" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-          <Button x:Name="ProfileRolesButton" Content="主副設定檔" Padding="11,7" Margin="0,0,8,0" ToolTip="從已儲存的設定檔選擇主、副 Codex"/>
-          <Button x:Name="RenameButton" Content="重新命名" Padding="11,7" Margin="0,0,8,0"/>
-          <Button x:Name="RemoveButton" Content="移除" Padding="11,7"/>
-        </StackPanel>
-        <Grid Grid.Row="1" Margin="0,12,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <TextBlock x:Name="PriorityHint" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
-          <StackPanel Grid.Column="1" Orientation="Horizontal">
-            <Button x:Name="MoveUpButton" Content="↑ 上移" Padding="11,7" Margin="0,0,8,0" ToolTip="提高所選帳號的優先順序"/>
-            <Button x:Name="MoveDownButton" Content="↓ 下移" Padding="11,7" Margin="0,0,8,0" ToolTip="降低所選帳號的優先順序"/>
-            <Button x:Name="SelectPriorityButton" Content="選取優先可用帳號" Padding="11,7" ToolTip="依排序選取有新鮮可用額度的帳號；不會自動切換登入"/>
-          </StackPanel>
-        </Grid>
-      </Grid>
-      <Grid>
-        <ListBox x:Name="AccountList" BorderThickness="0" Background="Transparent" KeyboardNavigation.TabNavigation="Continue">
-          <ListBox.Template><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></ListBox.Template>
-          <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
-          <ListBox.ItemTemplate><DataTemplate>
-            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="46"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-              <Border Background="{x:Static roster:RosterTheme.Mist}" Width="34" Height="34" CornerRadius="17" VerticalAlignment="Top"><TextBlock Text="{Binding Initial}" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{x:Static roster:RosterTheme.Primary}" FontWeight="SemiBold"/></Border>
-              <StackPanel Grid.Column="1">
-                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="16" TextTrimming="CharacterEllipsis"/>
-                <TextBlock Text="{Binding Detail}" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="12" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
-                <TextBlock Text="{Binding Workspace}" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="11" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2" Margin="16,0,0,0" HorizontalAlignment="Right">
-                <TextBlock Text="{Binding PriorityText}" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Right" Margin="0,0,0,5"/>
-                <TextBlock Text="{Binding Status}" Foreground="{x:Static roster:RosterTheme.Primary}" FontSize="12" HorizontalAlignment="Right"/>
-                <TextBlock Text="{Binding Saved}" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="10" Margin="0,8,0,0" HorizontalAlignment="Right"/>
-              </StackPanel>
-              <ItemsControl Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource QuotaLineTemplate}"/>
-              <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,8,0,0">
-                <TextBlock Text="{Binding AvailabilityText}" Foreground="{Binding AvailabilityBrush}" FontSize="12" FontWeight="SemiBold"/>
-                <TextBlock Text="{Binding UsageNote}" FontSize="11" Foreground="{x:Static roster:RosterTheme.Muted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                <ContentPresenter Content="{Binding SecondarySettings}"/>
+          <TextBlock Text="帳號與額度" Style="{StaticResource Heading}"/>
+        </DockPanel>
+        <ScrollViewer x:Name="AccountsScroll" Grid.Row="1" Style="{StaticResource PaneScroll}">
+          <StackPanel Margin="0,0,10,0">
+            <StackPanel x:Name="BudgetPanel" Visibility="Collapsed" Margin="0,0,0,16">
+              <TextBlock Text="額度規劃" Style="{StaticResource Subheading}"/>
+              <TextBlock Text="點選時間可編輯預計重設時間。手動設定優先，清除或到期後恢復系統回報。實際額度以 API 為準。"
+                         Style="{StaticResource Note}" Margin="0,6,0,0"/>
+              <StackPanel x:Name="BudgetEditors"/>
+            </StackPanel>
+            <Border Style="{StaticResource Sheet}" Padding="16,10">
+              <DockPanel>
+                <Button x:Name="SaveButton" DockPanel.Dock="Right" Style="{StaticResource Compact}" Content="儲存目前帳號" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock Text="本機登入" Style="{StaticResource Note}" Margin="0,0,16,0"/>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock x:Name="CurrentName" Text="讀取中…" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                  <TextBlock x:Name="CurrentDetail" Style="{StaticResource Note}" FontSize="12" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <DockPanel Margin="0,6,0,10">
+              <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                <Button x:Name="ProfileRolesButton" Content="主副設定檔" Style="{StaticResource Link}" ToolTip="設定派送用的主、副 Codex"/>
+                <Button x:Name="RenameButton" Content="重新命名" Style="{StaticResource Compact}" Margin="4,0,6,0"/>
+                <Button x:Name="RemoveButton" Content="移除" Style="{StaticResource Compact}"/>
+              </WrapPanel>
+              <TextBlock x:Name="AccountCount" Style="{StaticResource Subheading}" ToolTip="帳號僅存於本機，由 Windows 使用者加密。"/>
+            </DockPanel>
+            <Grid>
+              <ListBox x:Name="AccountList" BorderThickness="0" Background="Transparent" KeyboardNavigation.TabNavigation="Continue"
+                       ItemContainerStyle="{StaticResource CardItem}" AutomationProperties.Name="已儲存帳號，依優先順序排列">
+                <ListBox.Template><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></ListBox.Template>
+                <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                <ListBox.ItemTemplate><DataTemplate>
+                  <StackPanel>
+                    <DockPanel Margin="0,0,0,3">
+                      <Border Width="36" Height="36" CornerRadius="18" Background="{x:Static roster:RosterTheme.Mist}" Margin="0,0,12,0">
+                        <TextBlock Text="{Binding Initial}" FontSize="16" Foreground="{x:Static roster:RosterTheme.Primary}" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding PriorityText}" HorizontalAlignment="Right" FontSize="13" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding AvailabilityText}" Foreground="{Binding AvailabilityBrush}" HorizontalAlignment="Right" Margin="0,3,0,0" FontSize="12"/>
+                      </StackPanel>
+                      <StackPanel VerticalAlignment="Center">
+                        <DockPanel>
+                          <TextBlock Style="{StaticResource Role}"/>
+                          <TextBlock DockPanel.Dock="Right" Text="{Binding Status}" ToolTip="{Binding Saved}" FontSize="12" Margin="8,0,8,0"
+                                     VerticalAlignment="Center" Foreground="{x:Static roster:RosterTheme.Muted}"/>
+                          <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis" Style="{StaticResource Subheading}"/>
+                        </DockPanel>
+                        <TextBlock Text="{Binding Detail}" ToolTip="{Binding Detail}" FontSize="12" Foreground="{x:Static roster:RosterTheme.Muted}"
+                                   Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                    </DockPanel>
+                    <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource QuotaLineTemplate}"/>
+                    <TextBlock Text="{Binding UsageNote}" Style="{StaticResource Note}" FontSize="12" Margin="0,5,0,0"/>
+                    <ContentPresenter Content="{Binding SecondarySettings}"/>
+                  </StackPanel>
+                </DataTemplate></ListBox.ItemTemplate>
+              </ListBox>
+              <StackPanel x:Name="EmptyState" VerticalAlignment="Center" Margin="12,22">
+                <TextBlock Text="尚未儲存帳號" Style="{StaticResource Subheading}" HorizontalAlignment="Center"/>
+                <TextBlock Text="儲存目前帳號，或按「＋ 新增帳號」登入其他帳號。" Style="{StaticResource Note}" TextAlignment="Center" Margin="0,8,0,0"/>
               </StackPanel>
             </Grid>
-          </DataTemplate></ListBox.ItemTemplate>
-        </ListBox>
-        <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20">
-          <TextBlock Text="先收藏你的第一個帳號" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-          <TextBlock Text="按「儲存目前帳號」，或新增另一個 ChatGPT 登入。" TextWrapping="Wrap" TextAlignment="Center" Foreground="{x:Static roster:RosterTheme.Muted}" Margin="0,12,0,16"/>
-          <TextBlock Text="每個帳號只需先登入一次。" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="12" HorizontalAlignment="Center"/>
-        </StackPanel>
-      </Grid>
-        <Border x:Name="SecondaryFallback" Background="{x:Static roster:RosterTheme.Surface}" BorderBrush="{x:Static roster:RosterTheme.SoftGold}" BorderThickness="1" CornerRadius="12" Padding="20,16" Margin="0,0,0,10">
-          <StackPanel>
-            <TextBlock Text="尚未對應到已儲存的副帳號。請在「主副設定檔」確認副 Codex。" TextWrapping="Wrap" Foreground="{x:Static roster:RosterTheme.Muted}"/>
-            <ContentPresenter x:Name="SecondaryFallbackContent"/>
-          </StackPanel>
-        </Border>
-        <TextBlock Text="其他帳號與代理" FontWeight="SemiBold" FontSize="17" Margin="0,14,0,10"/>
-        <ItemsControl x:Name="QuotaCards" Margin="0,0,8,0">
-          <ItemsControl.ItemTemplate><DataTemplate>
-            <Border Background="{x:Static roster:RosterTheme.Surface}" BorderBrush="{x:Static roster:RosterTheme.SoftGold}" BorderThickness="1" CornerRadius="12" Padding="20,15" Margin="0,0,0,12">
+            <Border x:Name="SecondaryFallback" Style="{StaticResource Sheet}">
               <StackPanel>
-                <DockPanel>
-                  <Border DockPanel.Dock="Right" CornerRadius="7" Background="{x:Static roster:RosterTheme.Mist}" Padding="10,4" Margin="14,0,0,0" MaxWidth="330">
-                    <TextBlock Text="{Binding Source}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Source}" Foreground="{x:Static roster:RosterTheme.Primary}" FontSize="12" FontWeight="SemiBold"/>
-                  </Border>
-                  <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" FontSize="17" VerticalAlignment="Center"/>
-                </DockPanel>
-                <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource QuotaLineTemplate}"/>
-                <TextBlock Text="{Binding Note}" Visibility="{Binding HasNote, Converter={StaticResource VisibleWhenTrue}}" TextWrapping="Wrap" FontSize="13" Margin="0,10,0,0" Foreground="{x:Static roster:RosterTheme.Muted}"/>
-                <Button Content="{Binding ActionText}" Visibility="{Binding HasAction, Converter={StaticResource VisibleWhenTrue}}" HorizontalAlignment="Left" Margin="0,10,0,0"/>
-                <ContentPresenter Content="{Binding SecondarySettings}"/>
+                <TextBlock Text="尚未對應副帳號，請在「主副設定檔」確認副 Codex。" Style="{StaticResource Note}"/>
+                <ContentPresenter x:Name="SecondaryFallbackContent"/>
               </StackPanel>
             </Border>
-          </DataTemplate></ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <Grid x:Name="RoutingSection" Margin="0,18,0,12" UseLayoutRounding="True">
-          <Grid.Resources>
-            <Style TargetType="CheckBox">
-              <Setter Property="Template"><Setter.Value>
-                <ControlTemplate TargetType="CheckBox">
-                  <StackPanel Orientation="Horizontal" Background="Transparent">
-                    <Border x:Name="Track" CornerRadius="10" Width="32" Height="18" Padding="2" Background="{x:Static roster:RosterTheme.Muted}">
-                      <Ellipse x:Name="Thumb" Width="14" Fill="{x:Static roster:RosterTheme.Surface}" HorizontalAlignment="Left"/>
-                    </Border>
-                    <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center"/>
+            <DockPanel Margin="0,0,0,8">
+              <Button x:Name="BudgetAllow" DockPanel.Dock="Right" Content="今天允許使用副帳號" Style="{StaticResource Compact}" Visibility="Collapsed"/>
+              <TextBlock x:Name="BudgetStatus" Style="{StaticResource Note}"/>
+            </DockPanel>
+            <DockPanel Margin="0,10,0,10">
+              <TextBlock Text="其他帳號與代理" Style="{StaticResource Subheading}" Margin="0,0,16,0"/>
+              <TextBlock x:Name="QuotaStatus" Style="{StaticResource Note}" TextAlignment="Right" FontSize="12"/>
+            </DockPanel>
+            <ItemsControl x:Name="QuotaCards">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <Border Style="{StaticResource Sheet}">
+                  <StackPanel>
+                    <DockPanel>
+                      <TextBlock Style="{StaticResource Role}"/>
+                      <TextBlock DockPanel.Dock="Right" Text="{Binding Source}" MaxWidth="260" TextTrimming="CharacterEllipsis" ToolTip="{Binding Source}"
+                                 Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                      <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis" Style="{StaticResource Subheading}"/>
+                    </DockPanel>
+                    <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource QuotaLineTemplate}"/>
+                    <TextBlock Text="{Binding Note}" Style="{StaticResource Note}" Visibility="{Binding HasNote, Converter={StaticResource VisibleWhenTrue}}" Margin="0,8,0,0"/>
+                    <Button Content="{Binding ActionText}" Style="{StaticResource Compact}" Visibility="{Binding HasAction, Converter={StaticResource VisibleWhenTrue}}" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+                    <ContentPresenter Content="{Binding SecondarySettings}"/>
                   </StackPanel>
-                  <ControlTemplate.Triggers>
-                    <Trigger Property="IsChecked" Value="True">
-                      <Setter TargetName="Track" Property="Background" Value="{x:Static roster:RosterTheme.Primary}"/>
-                      <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
-                    </Trigger>
-                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value=".8"/></Trigger>
-                  </ControlTemplate.Triggers>
-                </ControlTemplate>
-              </Setter.Value></Setter>
-            </Style>
-            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-              <Setter Property="Padding" Value="12,7"/>
-              <Setter Property="FontSize" Value="13"/>
-              <Setter Property="FontWeight" Value="SemiBold"/>
-              <Style.Triggers>
-                <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
-              </Style.Triggers>
-            </Style>
-            <Style TargetType="TextBox">
-              <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
-              <Setter Property="CaretBrush" Value="{x:Static roster:RosterTheme.Primary}"/>
-              <Setter Property="MinHeight" Value="38"/>
-              <Setter Property="Template"><Setter.Value>
-                <ControlTemplate TargetType="TextBox">
-                  <Border x:Name="Frame" CornerRadius="8" Padding="9,6" Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.SoftGold}">
-                    <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
-                  </Border>
-                  <ControlTemplate.Triggers>
-                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
-                    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
-                  </ControlTemplate.Triggers>
-                </ControlTemplate>
-              </Setter.Value></Setter>
-            </Style>
-          </Grid.Resources>
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-          <DockPanel Margin="0,0,0,16">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-              <Button x:Name="RoutingRefresh" Content="重新整理" ToolTip="更新模型、額度與任務，保留未儲存的變更" Margin="8,0"/>
-              <Button x:Name="RoutingSave" Content="儲存設定" Background="{x:Static roster:RosterTheme.Primary}" BorderBrush="{x:Static roster:RosterTheme.Primary}" Foreground="White" Padding="18,8"/>
-            </StackPanel>
-            <StackPanel>
-              <TextBlock Text="模型、規則與任務" TextWrapping="Wrap" FontSize="23" FontWeight="SemiBold"/>
-              <TextBlock x:Name="RoutingStatus" Foreground="{x:Static roster:RosterTheme.Muted}" TextWrapping="Wrap" FontSize="13" Margin="0,4,0,0"/>
-            </StackPanel>
-          </DockPanel>
-          <StackPanel Grid.Row="1">
-            <StackPanel x:Name="RoutingContent"/>
-            <StackPanel x:Name="BridgeTaskPanel" Margin="0,14,0,0"/>
+                </Border>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="尚無其他帳號或代理。">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock" BasedOn="{StaticResource Note}">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding HasItems, ElementName=QuotaCards}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
           </StackPanel>
-        </Grid>
-        </StackPanel>
-      </ScrollViewer>
-      <Border Grid.Row="2" Background="{x:Static roster:RosterTheme.Mist}" CornerRadius="10" Padding="16,13" Margin="0,16,0,18">
-        <StackPanel>
-          <Grid Margin="0,0,0,5">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <CheckBox x:Name="MonitorCheck" Content="自動切換帳號" ToolTip="每 60 秒查詢額度" VerticalAlignment="Center" HorizontalAlignment="Left" FontWeight="SemiBold"/>
-            <Button x:Name="DesktopControlButton" Grid.Column="1" Content="桌面控制…" Padding="10,6"/>
-          </Grid>
-          <TextBlock x:Name="ContinuationStatusText" Visibility="Collapsed" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6"/>
-          <TextBlock x:Name="AutoStatus" Foreground="{x:Static roster:RosterTheme.Muted}" FontSize="12" TextWrapping="Wrap">
-            <TextBlock.Style><Style TargetType="TextBlock">
-              <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
-            </Style></TextBlock.Style>
-          </TextBlock>
-          <TextBlock x:Name="StatusText" Text="準備就緒。選擇帳號後即可切換。" TextWrapping="Wrap" Foreground="{x:Static roster:RosterTheme.Ink}" LineHeight="22"/>
-          <StackPanel Orientation="Horizontal" Margin="0,6,0,0" x:Name="ProgressActions" Visibility="Collapsed">
-            <Button x:Name="CancelButton" Content="取消" Padding="12,6"/>
-            <Button x:Name="BrowserButton" Content="重新開啟登入網頁" Padding="12,6" Margin="8,0,0,0" Visibility="Collapsed"/>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,12,10,12">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <Button x:Name="MoveUpButton" Content="↑ 上移" Style="{StaticResource Compact}" Margin="6,0,6,0" ToolTip="提高所選帳號的優先順序"/>
+            <Button x:Name="MoveDownButton" Content="↓ 下移" Style="{StaticResource Compact}" Margin="0,0,8,0" ToolTip="降低所選帳號的優先順序"/>
+            <Button x:Name="SelectPriorityButton" Content="選取優先" Style="{StaticResource Compact}"
+                    ToolTip="依排序選取額度可用的帳號，僅採用 1 分鐘內且未到重設時間的資料。"/>
+            <Button x:Name="RestoreButton" Content="切回上一個" Margin="16,0,8,0"/>
+            <Button x:Name="SwitchButton" Content="切換並開啟 Codex" Style="{StaticResource PrimaryButton}"/>
           </StackPanel>
-          <Expander x:Name="AdvancedOptions" Header="進階選項" Foreground="{x:Static roster:RosterTheme.Primary}" FontSize="12" Margin="0,8,0,0">
-            <StackPanel Margin="0,8,0,0">
-              <Grid Margin="0,0,0,9">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <Button x:Name="ContinueDesktopButton" Content="開啟自動續跑" Padding="10,6" Margin="0,0,10,0"/>
-                <TextBlock x:Name="ContinuationModeText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"/>
-              </Grid>
-              <CheckBox x:Name="InterruptCheck" Content="切換時允許正常中止 VS Code 的 Codex 回合" ToolTip="僅限已整合的 VS Code" Margin="0,0,0,9"/>
-              <WrapPanel>
-                <Button x:Name="RuntimeButton" Content="檢查工作狀態與 PID" Padding="10,6" Margin="0,0,8,0"/>
-                <Button x:Name="IntegrationButton" Content="VS Code 整合…" Padding="10,6" Margin="0,0,8,0"/>
-                <Button x:Name="RetireBackendButton" Content="結束舊 Codex 後端" Padding="10,6"/>
-              </WrapPanel>
-            </StackPanel>
-          </Expander>
-        </StackPanel>
-      </Border>
-      <Grid Grid.Row="3">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <TextBlock x:Name="DesktopControlStatusText" Text="正在檢查桌面連線…" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,14,0"/>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-          <Button x:Name="OpenAppButton" Content="開啟 Codex" Margin="0,0,2,0"/>
-          <Button x:Name="RestoreButton" Content="切回上一個" Margin="8,0,10,0"/>
-          <Button x:Name="SwitchButton" Content="切換並開啟 Codex  →" Background="{x:Static roster:RosterTheme.Primary}" BorderBrush="{x:Static roster:RosterTheme.Primary}" Foreground="White"/>
-        </StackPanel>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="已選取" Style="{StaticResource Note}" FontSize="12"/>
+            <TextBlock x:Name="SelectedAccount" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" FontWeight="SemiBold"/>
+          </StackPanel>
+        </DockPanel>
       </Grid>
+      <Grid x:Name="RoutingSection" Margin="24,18,16,0">
+        <Grid.Resources>
+          <Style TargetType="CheckBox">
+            <Setter Property="Template"><Setter.Value>
+              <ControlTemplate TargetType="CheckBox">
+                <StackPanel Orientation="Horizontal" Background="Transparent">
+                  <Border x:Name="Track" CornerRadius="10" Width="32" Height="18" Padding="2" Background="{x:Static roster:RosterTheme.Muted}">
+                    <Ellipse x:Name="Thumb" Width="14" Fill="{x:Static roster:RosterTheme.Surface}" HorizontalAlignment="Left"/>
+                  </Border>
+                  <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsChecked" Value="True">
+                    <Setter TargetName="Track" Property="Background" Value="{x:Static roster:RosterTheme.Primary}"/>
+                    <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                  </Trigger>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value=".8"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value></Setter>
+          </Style>
+          <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Padding" Value="12,7"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Style.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
+            </Style.Triggers>
+          </Style>
+          <Style TargetType="TextBox">
+            <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
+            <Setter Property="CaretBrush" Value="{x:Static roster:RosterTheme.Primary}"/>
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="Template"><Setter.Value>
+              <ControlTemplate TargetType="TextBox">
+                <Border x:Name="Frame" CornerRadius="8" Padding="9,6" Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Outline}">
+                  <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
+                  <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value></Setter>
+          </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,10,0">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button x:Name="SecondaryLink" Content="編輯副帳號模型" Style="{StaticResource Link}" ToolTip="回到副 Codex 帳號卡設定模型與用量限制"/>
+            <Button x:Name="RoutingRefresh" Content="重新整理" ToolTip="更新帳號、模型和規則，保留未儲存的變更" Margin="8,0"/>
+            <Button x:Name="RoutingSave" Content="儲存設定" Style="{StaticResource PrimaryButton}" ToolTip="儲存主副帳號、文字模型與派送規則"/>
+          </StackPanel>
+          <TextBlock Text="派送規則" Style="{StaticResource Heading}"/>
+        </DockPanel>
+        <ScrollViewer Grid.Row="1" Style="{StaticResource PaneScroll}" Margin="0,4,10,14" MaxHeight="72">
+          <TextBlock x:Name="RoutingStatus" Style="{StaticResource Note}"/>
+        </ScrollViewer>
+        <ScrollViewer Grid.Row="2" x:Name="RoutingScroll" Style="{StaticResource PaneScroll}">
+          <StackPanel x:Name="RoutingContent" Margin="0,0,10,0"/>
+        </ScrollViewer>
+      </Grid>
+      <Grid x:Name="BridgeTaskPanel" Margin="24,18,24,14">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,6">
+          <Button x:Name="TaskRefresh" DockPanel.Dock="Right" Content="重新整理" ToolTip="此區顯示時，每 5 秒更新一次"/>
+          <TextBlock Text="任務監控" Style="{StaticResource Heading}"/>
+        </DockPanel>
+        <StackPanel Grid.Row="1" Margin="0,0,0,16">
+          <TextBlock x:Name="TaskSummary" Style="{StaticResource Note}"/>
+          <TextBlock x:Name="TaskNotice" Style="{StaticResource Note}" Foreground="{x:Static roster:RosterTheme.Warning}"/>
+        </StackPanel>
+        <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="43*"/><ColumnDefinition Width="57*"/></Grid.ColumnDefinitions>
+          <ListBox x:Name="TaskList" AutomationProperties.Name="近期 Bridge 任務" Background="Transparent" BorderThickness="0" Padding="0"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False" ItemContainerStyle="{StaticResource CardItem}">
+            <ListBox.ItemTemplate><DataTemplate>
+              <StackPanel>
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding State}" FontSize="12" Foreground="{Binding StateColor}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                  <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+                </DockPanel>
+                <TextBlock Text="{Binding Source}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Source}" FontSize="13"
+                           Foreground="{x:Static roster:RosterTheme.Muted}" Margin="0,6,0,0"/>
+                <TextBlock Text="{Binding Progress}" Style="{StaticResource Note}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,5,0,0"/>
+              </StackPanel>
+            </DataTemplate></ListBox.ItemTemplate>
+          </ListBox>
+          <Border Grid.Column="1" x:Name="TaskDetails" Style="{StaticResource Sheet}" Margin="14,0,0,0" Padding="18" VerticalAlignment="Top">
+            <Grid>
+              <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <ScrollViewer x:Name="TaskDetailsScroll" Style="{StaticResource PaneScroll}">
+                <StackPanel Margin="0,0,6,0">
+                  <TextBlock Text="{Binding State}" Foreground="{Binding StateColor}" FontWeight="SemiBold"/>
+                  <TextBlock Text="{Binding Title}" Style="{StaticResource Subheading}" TextWrapping="Wrap" Margin="0,6,0,4"/>
+                  <TextBlock Text="{Binding Source}" Style="{StaticResource Note}"/>
+                  <TextBlock Text="{Binding Progress}" Style="{StaticResource Note}" Margin="0,10,0,0"/>
+                  <TextBlock Text="{Binding Error}" Style="{StaticResource Note}" Foreground="{x:Static roster:RosterTheme.Warning}" Margin="0,10,0,0"/>
+                  <Border Height="1" Background="{x:Static roster:RosterTheme.Line}" Margin="0,16"/>
+                  <TextBlock Text="指定模型與強度" Style="{StaticResource Note}"/>
+                  <TextBlock Text="{Binding Requested}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+                  <TextBlock Text="實際模型與強度" Style="{StaticResource Note}"/>
+                  <TextBlock Text="{Binding Actual}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                  <Border Height="1" Background="{x:Static roster:RosterTheme.Line}" Margin="0,16"/>
+                  <TextBlock Text="{Binding Times}" LineHeight="24" TextWrapping="Wrap"/>
+                  <TextBlock Text="任務 ID" Style="{StaticResource Note}" Margin="0,12,0,4"/>
+                  <TextBlock Text="{Binding Id}" TextWrapping="Wrap" FontFamily="Consolas" FontSize="13"/>
+                </StackPanel>
+              </ScrollViewer>
+              <WrapPanel Grid.Row="1" Margin="0,12,0,0">
+                <Button x:Name="CancelTask" Foreground="{x:Static roster:RosterTheme.Warning}"/>
+                <Button x:Name="KeepTask" Content="返回" Margin="8,0,0,0"/>
+              </WrapPanel>
+            </Grid>
+          </Border>
+        </Grid>
+      </Grid>
+      <Grid x:Name="DesktopPage" Margin="24,18,16,0">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,10,14">
+          <Button x:Name="DesktopControlButton" DockPanel.Dock="Right" Content="連線設定…" Style="{StaticResource PrimaryButton}" ToolTip="桌面控制與 Local Work 設定"/>
+          <TextBlock Text="桌面控制" Style="{StaticResource Heading}"/>
+        </DockPanel>
+        <ScrollViewer x:Name="DesktopScroll" Grid.Row="1" Style="{StaticResource PaneScroll}">
+          <StackPanel Margin="0,0,10,0">
+            <Border Style="{StaticResource Sheet}">
+              <DockPanel>
+                <Button x:Name="RuntimeButton" Content="檢查工作狀態與 PID" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                <StackPanel>
+                  <TextBlock Text="Codex 桌面連線" Style="{StaticResource Subheading}"/>
+                  <TextBlock Text="{Binding Text, ElementName=DesktopControlStatusText}" Style="{StaticResource Note}" Margin="0,6,0,0"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <Border Style="{StaticResource Sheet}">
+              <StackPanel>
+                <DockPanel>
+                  <CheckBox x:Name="MonitorCheck" Style="{StaticResource BudgetLimitSwitch}" DockPanel.Dock="Right" Content="自動切換帳號" ToolTip="每 60 秒查詢額度"
+                            VerticalAlignment="Center" Margin="12,0,0,0" FontWeight="SemiBold"/>
+                  <TextBlock Text="額度監看" Style="{StaticResource Subheading}"/>
+                </DockPanel>
+                <TextBlock Style="{StaticResource Note}" Margin="0,6,0,0" Text="每 60 秒查詢額度，用完時依帳號優先順序切換。"/>
+                <Border Height="1" Background="{x:Static roster:RosterTheme.Line}" Margin="0,16"/>
+                <DockPanel>
+                  <Button x:Name="ContinueDesktopButton" Content="開啟自動續跑" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                  <StackPanel>
+                    <TextBlock Text="桌面續跑" Style="{StaticResource Subheading}"/>
+                    <TextBlock x:Name="ContinuationModeText" Style="{StaticResource Note}" Margin="0,6,0,0"/>
+                  </StackPanel>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Sheet}">
+              <DockPanel>
+                <Button x:Name="IntegrationButton" Content="VS Code 整合…" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                <StackPanel>
+                  <TextBlock Text="VS Code" Style="{StaticResource Subheading}"/>
+                  <TextBlock Style="{StaticResource Note}" Text="安裝整合擴充套件後，切換帳號時可重新載入視窗。" Margin="0,6,0,0"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <Border Style="{StaticResource Sheet}">
+              <Expander x:Name="AdvancedOptions" Header="進階選項" Foreground="{x:Static roster:RosterTheme.Ink}">
+                <StackPanel Margin="0,14,0,0">
+                  <CheckBox x:Name="InterruptCheck" Content="切換時允許正常中止 VS Code 的 Codex 回合" ToolTip="僅限已整合的 VS Code" Margin="0,0,0,14"/>
+                  <Button x:Name="RetireBackendButton" Content="結束舊 Codex 後端" HorizontalAlignment="Left"/>
+                </StackPanel>
+              </Expander>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+      <Border Grid.Row="1" Background="{x:Static roster:RosterTheme.Surface}" BorderBrush="{x:Static roster:RosterTheme.Line}" BorderThickness="0,1,0,0" Padding="24,9">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center" x:Name="ProgressActions" Visibility="Collapsed">
+            <Button x:Name="CancelButton" Content="取消" Style="{StaticResource Compact}"/>
+            <Button x:Name="BrowserButton" Content="重新開啟登入網頁" Style="{StaticResource Compact}" Margin="8,0,0,0" Visibility="Collapsed"/>
+          </StackPanel>
+          <ScrollViewer Style="{StaticResource PaneScroll}" MaxHeight="88" VerticalAlignment="Center">
+            <StackPanel>
+              <TextBlock x:Name="StatusText" Text="選取帳號後即可切換。" Style="{StaticResource Note}" LineHeight="20"/>
+              <TextBlock x:Name="AutoStatus" Style="{StaticResource Note}" LineHeight="20"/>
+              <TextBlock x:Name="ContinuationStatusText" Visibility="Collapsed" Style="{StaticResource Note}" LineHeight="20"/>
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
     </Grid>
   </Grid>
 </Window>

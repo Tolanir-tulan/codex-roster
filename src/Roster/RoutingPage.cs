@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -8,7 +7,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Threading;
 
 namespace CodexAccountSwitcher
 {
@@ -70,49 +68,6 @@ namespace CodexAccountSwitcher
         public string displayName { get; set; }
         public string[] efforts { get; set; }
     }
-    public sealed class BridgeTask
-    {
-        public string task_id { get; set; }
-        public string task_name { get; set; }
-        public string agent_id { get; set; }
-        public string provider { get; set; }
-        public string status { get; set; }
-        public string progress { get; set; }
-        public bool cancel_requested { get; set; }
-        public string error_summary { get; set; }
-        public double created_at { get; set; }
-        public double? started_at { get; set; }
-        public double? ended_at { get; set; }
-        public double elapsed_seconds { get; set; }
-        public string requested_model { get; set; }
-        public string requested_reasoning_effort { get; set; }
-        public string actual_model { get; set; }
-        public string actual_reasoning_effort { get; set; }
-        public string actual_source { get; set; }
-
-        internal bool CanCancel { get { return !cancel_requested && (status == "running" || status == "queued"); } }
-        internal string State
-        {
-            get
-            {
-                switch (status)
-                {
-                    case "queued": return "排隊中";
-                    case "running": return cancel_requested ? "取消中" : "執行中";
-                    case "completed": return "已完成";
-                    case "failed": return "失敗";
-                    case "cancelled": return "已取消";
-                    case "timed_out": return "逾時";
-                    case "interrupted": return "已中斷";
-                    default: return "狀態未知";
-                }
-            }
-        }
-        internal string Title
-        {
-            get { return (provider ?? "未知服務") + " · " + agent_id + " · " + task_name + " · " + task_id.Substring(0, 8); }
-        }
-    }
     public sealed class CodexModelResponse
     {
         public CodexModelOption[] models { get; set; }
@@ -128,9 +83,6 @@ namespace CodexAccountSwitcher
         private readonly List<RoutingRule> routingRules = new List<RoutingRule>();
         private StackPanel routingRows;
         private readonly StackPanel routingDefaults = new StackPanel(), routingDetails = new StackPanel();
-        private Border secondarySettings;
-        private AccountCard secondaryCard;
-        private string secondaryAccountId;
         private Grid codexFields;
         private CheckBox budgetLimit;
         private TextBlock budgetLimitNote;
@@ -153,14 +105,6 @@ namespace CodexAccountSwitcher
         private const string AutoModel = "automatic";
         private ComboBox codexModel, codexEffort;
         private TextBlock codexModelNote;
-        private readonly DispatcherTimer taskTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        private readonly ObservableCollection<ListBoxItem> taskRows = new ObservableCollection<ListBoxItem>();
-        private ListBox taskList;
-        private TextBlock taskSummary, taskDetails, taskNotice;
-        private Button cancelTask, keepTask;
-        private string confirmTaskId;
-        private CancellationTokenSource taskRequest;
-        private bool tasksVisible, tasksCurrent;
         private CodexModelResponse codexOptions;
         private bool bindingCodex, codexDirty;
 
@@ -180,8 +124,8 @@ namespace CodexAccountSwitcher
 
         private static Border RoutingCard(UIElement content)
         {
-            return new Border { Child = content, Background = RosterTheme.Surface, BorderBrush = RosterTheme.SoftGold,
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12),
+            return new Border { Child = content, Background = RosterTheme.Surface, BorderBrush = RosterTheme.Line,
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(18, 15, 18, 15), Margin = new Thickness(0, 0, 0, 10) };
         }
 
@@ -232,11 +176,16 @@ namespace CodexAccountSwitcher
             RoutingRead = (retry, token) => demo ? Task.FromResult(Json.Encode(DemoRouting())) :
                 BridgeQuotaReader.ReadSettingsAsync("routing", retry, token);
             CodexModelsRead = (retry, token) => demo ? Task.FromResult(Json.Encode(new CodexModelResponse {
-                model = AutoModel, reasoning_effort = AutoModel, reason = "示範模式未連線。" })) :
+                model = AutoModel, reasoning_effort = AutoModel, available = true,
+                models = new[] { new CodexModelOption { model = "gpt-6.3-astra", displayName = "GPT-6.3 Astra", efforts = new[] { "medium", "ultra" } } } })) :
                 BridgeQuotaReader.ReadSettingsAsync(BridgeQuotaReader.ModelSettingsCommand, retry, token);
             RoutingRetryDelay = token => Task.Delay(1000, token);
-            InitializeBridgeTasks();
-            Click("ProfileRolesButton", delegate { ScrollToSection(Element<Grid>("RoutingSection")); });
+            Click("ProfileRolesButton", delegate {
+                Workspace.Select(Section.Routing);
+                Element<ScrollViewer>("RoutingScroll").ScrollToTop();
+                routingPrimary.Focus();
+            });
+            Click("SecondaryLink", delegate { RevealSecondarySettings(); });
             routingStatus = Element<TextBlock>("RoutingStatus");
             routingSave = Element<Button>("RoutingSave");
             routingSave.Click += async delegate { await SaveRouting(); };
@@ -245,8 +194,8 @@ namespace CodexAccountSwitcher
             var content = Element<StackPanel>("RoutingContent");
             var defaults = routingDefaults;
             content.Children.Add(RoutingCard(defaults));
-            defaults.Children.Add(Caption("Codex 帳號", 17, true));
-            var hint = Caption("只影響新分派的工作，不會切換桌面登入。");
+            defaults.Children.Add(Caption("派送帳號", 17, true));
+            var hint = Caption("僅套用至新任務，不會切換桌面登入。");
             hint.Margin = new Thickness(0, 4, 0, 13);
             defaults.Children.Add(hint);
             routingPrimary = new ComboBox { SelectedValuePath = "Id" };
@@ -257,9 +206,18 @@ namespace CodexAccountSwitcher
             routingImage = new ComboBox { ToolTip = "單次指定的圖片模型優先" };
             routingImage.SelectionChanged += delegate { MarkRoutingChanged(); };
             var image = Field("預設圖片模型", routingImage);
-            image.Margin = new Thickness(0, 14, 0, 0);
-            defaults.Children.Add(image);
             InitializeCodexModels();
+            // Show the current draft at the shared save point without creating
+            // a second set of editable model controls.
+            var draft = Caption("", 14, true);
+            var selection = new System.Windows.Data.MultiBinding { StringFormat = "{0}  ·  {1}" };
+            selection.Bindings.Add(new System.Windows.Data.Binding("SelectedItem") { Source = codexModel, TargetNullValue = "—" });
+            selection.Bindings.Add(new System.Windows.Data.Binding("SelectedItem") { Source = codexEffort, TargetNullValue = "—" });
+            draft.SetBinding(TextBlock.TextProperty, selection);
+            var model = Field("副 Codex 文字模型與強度", draft);
+            var choices = Pair(image, model);
+            choices.Margin = new Thickness(0, 14, 0, 0);
+            defaults.Children.Add(choices);
 
             var panel = routingDetails;
             content.Children.Add(panel);
@@ -298,12 +256,12 @@ namespace CodexAccountSwitcher
             panel.Children.Add(RoutingCard(WithAction(claude, actions)));
 
             var section = new StackPanel { Margin = new Thickness(0, 10, 0, 12) };
-            section.Children.Add(Caption("文字分派規則", 18, true));
-            var guidance = Caption("由上而下比對，未符合時交由主 Codex。");
+            section.Children.Add(Caption("文字任務", 18, true));
+            var guidance = Caption("依序比對，皆不符合時交由主 Codex。");
             guidance.Margin = new Thickness(0, 4, 0, 0);
             section.Children.Add(guidance);
             routingAdd = new Button { Content = "＋ 新增規則", VerticalAlignment = VerticalAlignment.Center,
-                Background = RosterTheme.Mist, Foreground = RosterTheme.Primary, BorderBrush = RosterTheme.Lavender };
+                Foreground = RosterTheme.Primary };
             routingAdd.Click += delegate {
                 var source = routingData.Sources.FirstOrDefault(o => o.Id == "antigravity:gpt") ??
                     routingData.Sources.FirstOrDefault(o => !o.TargetOnly);
@@ -334,200 +292,48 @@ namespace CodexAccountSwitcher
             routingSave.IsEnabled = routingAdd.IsEnabled = false;
         }
 
-        private void InitializeBridgeTasks()
+        private void RevealSecondarySettings()
         {
-            var body = new StackPanel();
-            Element<StackPanel>("BridgeTaskPanel").Children.Add(RoutingCard(body));
-            var toggle = new Button { Content = "近期任務  ▾" };
-            body.Children.Add(WithAction(Caption("AI Bridge 任務", 17, true), toggle));
-            taskSummary = Caption(demo ? "示範模式未連線。" : "正在讀取近期任務…");
-            taskNotice = Caption("");
-            body.Children.Add(taskSummary);
-            body.Children.Add(taskNotice);
-            var history = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 10, 0, 0) };
-            body.Children.Add(history);
-            toggle.Click += delegate {
-                bool expand = history.Visibility != Visibility.Visible;
-                history.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
-                toggle.Content = expand ? "近期任務  ▴" : "近期任務  ▾";
-                confirmTaskId = null;
-                ShowTaskDetails();
-            };
-            taskList = new ListBox { ItemsSource = taskRows, MaxHeight = 238, BorderThickness = new Thickness(0),
-                Background = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-            ScrollViewer.SetHorizontalScrollBarVisibility(taskList, ScrollBarVisibility.Disabled);
-            System.Windows.Automation.AutomationProperties.SetName(taskList, "近期 Bridge 任務");
-            history.Children.Add(taskList);
-            taskDetails = Caption("");
-            history.Children.Add(taskDetails);
-            cancelTask = new Button { Visibility = Visibility.Collapsed };
-            keepTask = new Button { Content = "返回", Visibility = Visibility.Collapsed, Margin = new Thickness(8, 0, 0, 0) };
-            var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-            actions.Children.Add(cancelTask);
-            actions.Children.Add(keepTask);
-            history.Children.Add(actions);
-            taskList.SelectionChanged += delegate { confirmTaskId = null; ShowTaskDetails(); };
-            keepTask.Click += delegate { confirmTaskId = null; ShowTaskDetails(); };
-            cancelTask.Click += delegate {
-                var task = SelectedBridgeTask();
-                if (task == null || !task.CanCancel || !tasksCurrent || taskRequest != null) return;
-                if (confirmTaskId == task.task_id)
-                {
-                    confirmTaskId = null;
-                    RefreshBridgeTasks(task.task_id);
-                }
-                else confirmTaskId = task.task_id;
-                ShowTaskDetails();
-            };
-
-            if (demo) return;
-            var page = Element<StackPanel>("BridgeTaskPanel");
-            Action sync = () => SetTaskPolling(page.IsLoaded && page.IsVisible && !closing &&
-                Window.WindowState != WindowState.Minimized);
-            taskTimer.Tick += delegate { RefreshBridgeTasks(); };
-            page.Loaded += delegate { sync(); };
-            page.IsVisibleChanged += delegate { sync(); };
-            page.Unloaded += delegate { SetTaskPolling(false); };
-            Window.StateChanged += delegate { sync(); };
-            Window.Closed += delegate { SetTaskPolling(false); };
-        }
-
-        private void SetTaskPolling(bool visible)
-        {
-            if (tasksVisible == visible) return;
-            tasksVisible = visible;
-            if (visible) { RefreshBridgeTasks(); return; }
-            taskTimer.Stop();
-            if (taskRequest != null) taskRequest.Cancel();
-            tasksCurrent = false;
-            confirmTaskId = null;
-            ShowTaskDetails();
-        }
-
-        private async void RefreshBridgeTasks(string cancelId = null)
-        {
-            if (!tasksVisible || taskRequest != null || closing) return;
-            taskTimer.Stop();
-            var request = taskRequest = new CancellationTokenSource();
-            cancelTask.IsEnabled = false;
-            if (cancelId != null) taskNotice.Text = "正在要求取消 " + cancelId + "…";
-            try
-            {
-                var raw = await BridgeQuotaReader.RosterTasksAsync(request.Token, cancelId);
-                if (request.IsCancellationRequested) return;
-                BindBridgeTasks(Json.Decode<BridgeTask[]>(raw));
-                taskNotice.Text = "";
-            }
-            catch
-            {
-                if (request.IsCancellationRequested) return;
-                tasksCurrent = false;
-                confirmTaskId = null;
-                taskNotice.Text = cancelId == null ? "無法更新任務，將自動重試。" : "無法確認取消結果，將重新查詢。";
-                if (taskRows.Count == 0) taskSummary.Text = "";
-                ShowTaskDetails();
-            }
-            finally
-            {
-                taskRequest = null;
-                request.Dispose();
-                cancelTask.IsEnabled = true;
-                if (tasksVisible && !closing) taskTimer.Start();
-            }
-        }
-
-        internal void BindBridgeTasks(BridgeTask[] tasks)
-        {
-            if (tasks == null || tasks.Length > 100 || tasks.Any(t => t == null || t.task_id == null || t.task_id.Length != 32)
-                || tasks.Select(t => t.task_id).Distinct().Count() != tasks.Length) throw new ArgumentException();
-            // Reuse the selected container and update its text without resetting focus or scroll position.
-            var existing = taskRows.ToDictionary(item => ((BridgeTask)item.Tag).task_id);
-            for (int i = 0; i < tasks.Length; i++)
-            {
-                var task = tasks[i];
-                ListBoxItem item;
-                if (!existing.TryGetValue(task.task_id, out item))
-                {
-                    item = new ListBoxItem { Content = Caption(""), Tag = task };
-                    taskRows.Insert(i, item);
-                }
-                else if (taskRows[i] != item) taskRows.Move(taskRows.IndexOf(item), i);
-                item.Tag = task;
-                ((TextBlock)item.Content).Text = task.State + "　" + task.Title +
-                    (String.IsNullOrEmpty(task.progress) ? "" : "\n" + task.progress);
-            }
-            while (taskRows.Count > tasks.Length) taskRows.RemoveAt(taskRows.Count - 1);
-            if (taskList.SelectedItem == null && tasks.Length > 0) taskList.SelectedIndex = 0;
-            tasksCurrent = true;
-            taskSummary.Text = tasks.Length == 0 ? "尚無任務紀錄。" :
-                "近期 " + tasks.Length + " 筆　執行中 " + tasks.Count(t => t.status == "running") +
-                "　排隊中 " + tasks.Count(t => t.status == "queued") + "　·　" + tasks[0].Title +
-                "　" + tasks[0].State + " " + tasks[0].progress;
-            ShowTaskDetails();
-        }
-
-        private BridgeTask SelectedBridgeTask()
-        {
-            var item = taskList.SelectedItem as ListBoxItem;
-            return item == null ? null : (BridgeTask)item.Tag;
-        }
-
-        private static string TaskTime(double? seconds)
-        {
-            return seconds.HasValue ? DateTimeOffset.FromUnixTimeSeconds((long)seconds.Value).ToLocalTime()
-                .ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture) : "—";
-        }
-
-        private void ShowTaskDetails()
-        {
-            var task = SelectedBridgeTask();
-            bool canCancel = tasksCurrent && task != null && task.CanCancel;
-            if (!canCancel || task.task_id != confirmTaskId) confirmTaskId = null;
-            cancelTask.Visibility = canCancel ? Visibility.Visible : Visibility.Collapsed;
-            keepTask.Visibility = confirmTaskId == null ? Visibility.Collapsed : Visibility.Visible;
-            if (task == null) { taskDetails.Text = ""; return; }
-            cancelTask.Content = (confirmTaskId == null ? "取消任務 " : "確認取消 ") + task.task_id.Substring(0, 8);
-            taskDetails.Text = (confirmTaskId == null ? "執行紀錄　" : "確定要取消這筆任務嗎？　") + task.Title +
-                "\n任務 ID　" + task.task_id + "\n狀態　" + task.State + "　" + task.progress +
-                "\n建立　" + TaskTime(task.created_at) + "　開始　" + TaskTime(task.started_at) +
-                "\n結束　" + TaskTime(task.ended_at) + (task.started_at.HasValue ? "　執行 " : "　等待 ") +
-                Math.Max(0, task.elapsed_seconds).ToString("N0") + " 秒" +
-                "\n指定　" + ModelReport(task.requested_model, task.requested_reasoning_effort, "未指定") +
-                "\n實際　" + ModelReport(task.actual_model, task.actual_reasoning_effort, "未回報") +
-                (task.actual_source == "turn_context" ? "（本輪執行紀錄）" : "") +
-                (String.IsNullOrEmpty(task.error_summary) ? "" : "\n錯誤　" + task.error_summary);
+            Workspace.Select(Section.Accounts);
+            Window.UpdateLayout();
+            if (budgetLimit.IsEnabled) budgetLimit.Focus();
+            else if (codexModel.IsEnabled) codexModel.Focus();
+            secondarySettings.BringIntoView();
         }
 
         private void InitializeCodexModels()
         {
             var body = new StackPanel();
-            secondarySettings = new Border { Child = body, BorderBrush = RosterTheme.SoftGold, BorderThickness = new Thickness(0, 1, 0, 0),
+            secondarySettings = new Border { Child = body, BorderBrush = RosterTheme.Line, BorderThickness = new Thickness(0, 1, 0, 0),
                 Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(0, 12, 0, 0), Background = Brushes.Transparent };
             // Keep clicks on labels and padding inside the editor from selecting the ListBoxItem.
             secondarySettings.MouseLeftButtonDown += (sender, e) => e.Handled = true;
-            var saveLink = new Button { Content = "前往儲存設定 ↓", Padding = new Thickness(10, 5, 10, 5),
-                Foreground = RosterTheme.Primary, FontSize = 13 };
-            saveLink.Click += delegate { ScrollToSection(Element<Grid>("RoutingSection")); };
-            body.Children.Add(WithAction(Caption("副 Codex 文字任務設定", 16, true), saveLink));
-            const string help = "只控制 Roster 在剩餘額度降至預留量時自動暫停副 Codex。平台額度限制仍有效。";
+            var saveLink = new Button { Content = "前往儲存設定", Padding = new Thickness(10, 4, 10, 4),
+                Foreground = RosterTheme.Primary, FontSize = 13, ToolTip = "前往派送規則，一併儲存帳號、模型與規則" };
+            saveLink.Click += delegate {
+                Workspace.Select(Section.Routing);
+                Element<ScrollViewer>("RoutingScroll").ScrollToTop();
+                routingSave.Focus();
+            };
+            const string help = "剩餘額度降至預留量時，Roster 會暫停副 Codex。平台額度限制仍有效。";
             budgetLimit = new CheckBox { Name = "BudgetLimit", Content = "啟用用量限制", IsChecked = demo ? true : (bool?)null, IsEnabled = false,
                 Foreground = RosterTheme.Ink, FontWeight = FontWeights.SemiBold, Cursor = System.Windows.Input.Cursors.Hand,
                 VerticalAlignment = VerticalAlignment.Center, Style = (Style)Window.FindResource("BudgetLimitSwitch") };
             System.Windows.Automation.AutomationProperties.SetHelpText(budgetLimit, help);
             budgetLimit.Click += async delegate { await UpdateBudgetLimit(budgetLimit.IsChecked); };
-            budgetLimitNote = Caption(demo ? "示範模式，無法儲存。" : "正在讀取…");
-            budgetLimitNote.Margin = new Thickness(12, 0, 0, 0);
-            var limitRow = new DockPanel { Margin = new Thickness(-6, 6, 0, 4) };
+            budgetLimit.ToolTip = help;
+            budgetLimitNote = Caption(demo ? "示範模式，無法儲存。" : "正在讀取…", 12);
+            budgetLimitNote.Margin = new Thickness(8, 0, 8, 0);
+            var limitRow = new DockPanel { Margin = new Thickness(-6, 0, 0, 0) };
             limitRow.Children.Add(budgetLimit);
             limitRow.Children.Add(budgetLimitNote);
-            body.Children.Add(limitRow);
-            body.Children.Add(Caption(help));
+            body.Children.Add(WithAction(limitRow, saveLink));
             codexModel = new ComboBox { SelectedValuePath = "Id" };
             codexEffort = new ComboBox { SelectedValuePath = "Id" };
-            codexFields = Pair(Field("模型版本", codexModel), Field("推理強度", codexEffort));
-            codexFields.Margin = new Thickness(0, 12, 0, 6);
+            codexFields = Pair(Field("副 Codex 文字模型", codexModel), Field("推理強度", codexEffort), 440);
+            codexFields.Margin = new Thickness(0, 6, 0, 6);
             body.Children.Add(codexFields);
-            codexModelNote = Caption("");
+            codexModelNote = Caption("", 12);
             body.Children.Add(codexModelNote);
             codexModel.SelectionChanged += delegate {
                 if (bindingCodex || codexModel.SelectedItem == null) return;
@@ -538,39 +344,6 @@ namespace CodexAccountSwitcher
             };
             codexEffort.SelectionChanged += delegate { if (!bindingCodex) CodexSelectionChanged(); };
             PlaceSecondarySettings();
-        }
-
-        private void SetCodexRoles(string primary, string secondary)
-        {
-            if (String.IsNullOrEmpty(primary) && current != null) primary = current.Id;
-            secondaryAccountId = String.Equals(primary, secondary, StringComparison.OrdinalIgnoreCase) ? null : secondary;
-            PlaceSecondarySettings();
-        }
-
-        private void DetachSecondarySettings()
-        {
-            if (secondaryCard != null) secondaryCard.SetSecondarySettings(null);
-            secondaryCard = null;
-        }
-
-        private void PlaceSecondarySettings()
-        {
-            AccountCard card = null;
-            if (!String.IsNullOrEmpty(secondaryAccountId))
-            {
-                card = List.Items.Cast<AccountRow>().FirstOrDefault(r => !r.Account.PendingLogin &&
-                    String.Equals(r.Account.Id, secondaryAccountId, StringComparison.OrdinalIgnoreCase));
-                if (card == null)
-                    card = quotaCards.FirstOrDefault(c => c.Provider == "codex" && !c.Disabled && !c.SignedOut && !c.Uncertain &&
-                        String.Equals(c.Identity, secondaryAccountId, StringComparison.OrdinalIgnoreCase));
-            }
-            // Release the old presenter before moving the same editor, including its unsaved selections.
-            if (secondaryCard != card) DetachSecondarySettings();
-            Element<ContentPresenter>("SecondaryFallbackContent").Content = card == null ? secondarySettings : null;
-            Element<Border>("SecondaryFallback").Visibility = card == null ? Visibility.Visible : Visibility.Collapsed;
-            if (card == null || card == secondaryCard) return;
-            secondaryCard = card;
-            card.SetSecondarySettings(secondarySettings);
         }
 
         private async Task UpdateBudgetLimit(bool? requested = null)
@@ -632,9 +405,10 @@ namespace CodexAccountSwitcher
         {
             bool invalid = !CodexSelectionValid();
             var note = invalid ? "目前無法確認這組模型與推理強度，請重新選擇或重新整理。" :
-                ChoiceId(codexModel) == AutoModel ? "Automatic 由 Codex 自動選擇模型與推理強度。" :
+                ChoiceId(codexModel) == AutoModel ? "由 Codex 自動選擇模型與推理強度。" :
                 "僅套用至新文字任務。單次指定的模型與強度優先。";
-            codexModelNote.Text = String.IsNullOrWhiteSpace(codexOptions.reason) ? note : codexOptions.reason + " " + note;
+            codexModelNote.Text = (codexDirty ? "尚未儲存 · " : "") +
+                (String.IsNullOrWhiteSpace(codexOptions.reason) ? note : codexOptions.reason + " " + note);
             codexModelNote.Foreground = invalid || !codexOptions.available ? RosterTheme.Warning : RosterTheme.Muted;
         }
 
@@ -663,12 +437,6 @@ namespace CodexAccountSwitcher
             SelectCodexChoice(codexEffort, choices, preferred ?? (option != null && option.efforts.Contains("ultra") &&
                 model.EndsWith("-astra", StringComparison.Ordinal) ? "ultra" : AutoModel));
             codexEffort.IsEnabled = option != null;
-        }
-
-        private static string ModelReport(string model, string effort, string missing)
-        {
-            return (String.IsNullOrWhiteSpace(model) ? missing : model == AutoModel ? "自動" : model) + " · " +
-                (String.IsNullOrWhiteSpace(effort) ? missing : effort == AutoModel ? "自動" : effort);
         }
 
         internal void BindCodexModels(CodexModelResponse data, bool preserveDraft)
@@ -783,7 +551,7 @@ namespace CodexAccountSwitcher
                     info.Children.Add(explanation);
                 }
                 modelList.Children.Add(new Border { Child = info, BorderThickness = new Thickness(0, 1, 0, 0),
-                    BorderBrush = RosterTheme.SoftGold, Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(0, 10, 0, 0) });
+                    BorderBrush = RosterTheme.Line, Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(0, 10, 0, 0) });
             }
             UpdateModelLabel();
         }
@@ -796,8 +564,8 @@ namespace CodexAccountSwitcher
 
         private async void RefreshRouting(bool startup = false)
         {
+            if (closing || budgetLifetime.IsCancellationRequested) return;
             if (routingBusy) { routingRefreshPending = true; return; }
-            RefreshBridgeTasks();
             await Task.WhenAll(UpdateBudgetLimit(), LoadRouting(routingData != null, startup));
         }
 
@@ -936,7 +704,7 @@ namespace CodexAccountSwitcher
             routingStatus.Text = "正在讀取設定…";
             try
             {
-                var token = startup ? budgetLifetime.Token : CancellationToken.None;
+                var token = budgetLifetime.Token;
                 var codexLoad = LoadCodexModels(false, token);
                 var routingLoad = RoutingRead(false, token);
                 await Task.WhenAll(codexLoad, routingLoad);
@@ -1036,7 +804,7 @@ namespace CodexAccountSwitcher
                 bool open = expandedRules.Contains(rule);
                 editor.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
                 edit.Content = open ? "收合" : "編輯";
-                card.BorderBrush = open ? RosterTheme.Lavender : RosterTheme.SoftGold;
+                card.BorderBrush = open ? RosterTheme.Lavender : RosterTheme.Line;
                 enabled.Content = rule.Enabled ? "啟用" : "停用";
                 enabled.Foreground = rule.Enabled ? RosterTheme.Primary : RosterTheme.Muted;
                 task.Text = OptionName(TaskChoices, rule.TaskFit ?? "any");
@@ -1143,7 +911,7 @@ namespace CodexAccountSwitcher
             if (demo) { routingStatus.Text = "示範模式：設定未寫入。"; return; }
             bool changedProfile = (routingData.Settings.SecondaryProfile ?? "") != secondary || (routingData.Settings.PrimaryProfile ?? "") != primary;
             if (!changedProfile && codexDirty && !CodexSelectionValid())
-            { routingStatus.Text = "請確認副 Codex 的模型與推理強度。"; codexModel.BringIntoView(); return; }
+            { routingStatus.Text = "請確認副 Codex 的模型與推理強度。"; RevealSecondarySettings(); return; }
             SetRoutingBusy(true);
             routingStatus.Text = "正在儲存設定…";
             try

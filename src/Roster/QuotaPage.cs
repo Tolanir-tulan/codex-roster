@@ -50,7 +50,7 @@ namespace CodexAccountSwitcher
             get
             {
                 if (Manual > DateTimeOffset.UtcNow) return "手動  " + Manual.Value.LocalDateTime.ToString("MM/dd HH:mm");
-                return String.IsNullOrWhiteSpace(Reset) ? "設定重置時間" : "系統  " + Reset;
+                return String.IsNullOrWhiteSpace(Reset) ? "設定重設時間" : "系統  " + Reset;
             }
         }
         public Brush Color { get { return Stale || !Known ? RosterTheme.Muted : BarValue <= 15 ? RosterTheme.Warning : RosterTheme.Primary; } }
@@ -153,6 +153,32 @@ namespace CodexAccountSwitcher
         private readonly DispatcherTimer savedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         private readonly HashSet<CancellationTokenSource> savedReads = new HashSet<CancellationTokenSource>();
 
+        private bool usageInitialized;
+        private DateTimeOffset nextQuotaRead;
+
+        private void UpdateFreshness()
+        {
+            foreach (AccountRow row in List.Items) row.CheckExpiry();
+            UpdateRecommendation();
+        }
+
+        // Let a single in-flight overview finish in the background. Re-entering
+        // the section only reads the service when the cached sample is due.
+        private async void SetQuotaPolling(bool visible)
+        {
+            if (visible) UpdateFreshness();
+            if (!visible || demo || managingProvider || closing)
+            {
+                savedTimer.Stop();
+                quotaTimer.Stop();
+                return;
+            }
+            if (!usageInitialized || quotaTimer.IsEnabled) return;
+            savedTimer.Start();
+            quotaTimer.Start();
+            if (DateTimeOffset.UtcNow >= nextQuotaRead) await UpdateQuotaPage(false);
+        }
+
         private void InitializeQuotaPage()
         {
             Element<Grid>("AccountsPage").AddHandler(Button.ClickEvent, new RoutedEventHandler(async delegate(object sender, RoutedEventArgs e)
@@ -163,7 +189,6 @@ namespace CodexAccountSwitcher
                 var card = button == null ? null : button.DataContext as QuotaCard;
                 if (card != null && card.HasAction && !demo) await ManageProvider(card);
             }));
-            Click("AccountsNav", delegate { ShowQuotaPage(); });
             quotaTimer.Tick += async delegate { await UpdateQuotaPage(false); };
             savedTimer.Tick += async delegate { await RefreshDueRows(ReadAccountUsage); };
             Window.Closed += delegate { StopQuotaPage(); };
@@ -198,17 +223,15 @@ namespace CodexAccountSwitcher
             catch (ArgumentException) { }
             finally { managingProvider = false; UpdateButtons(); }
             if (closing) return;
-            savedTimer.Start();
-            quotaTimer.Start();
             RefreshRouting();
-            await UpdateQuotaPage(true);
+            var refresh = UpdateQuotaPage(true);
+            Workspace.SyncActivity();
+            await refresh;
             if (String.IsNullOrEmpty(result)) status.Text += " 操作未完成，請確認代理設定與 CLI。";
         }
 
-        internal async void ShowQuotaPage(bool startup = false)
+        internal async void LoadAccountWorkspace(bool startup = false)
         {
-            Element<ScrollViewer>("AccountsScroll").ScrollToTop();
-            if (!demo) { savedTimer.Start(); quotaTimer.Start(); }
             if (routingData == null) RefreshRouting(startup);
             await UpdateQuotaPage(false);
         }
@@ -315,13 +338,14 @@ namespace CodexAccountSwitcher
 
         internal async Task UpdateQuotaPage(bool force, Func<CancellationToken, Task<QuotaCard[]>> readBridge)
         {
-            if (managingProvider || Element<Grid>("AccountsPage").Visibility != Visibility.Visible) return;
+            if (managingProvider || closing || (!force && Workspace.Current != Section.Accounts)) return;
             if (quotaRequest != null)
             {
                 if (!force || manualQuotaRequest) return;
                 quotaRequest.Cancel();
             }
             manualQuotaRequest = force;
+            nextQuotaRead = DateTimeOffset.UtcNow + quotaTimer.Interval;
             // Reset overrides and provider overview each have a 45s process timeout.
             var request = quotaRequest = new CancellationTokenSource(TimeSpan.FromSeconds(50));
             var token = request.Token;
@@ -360,7 +384,7 @@ namespace CodexAccountSwitcher
                 ShowQuotaCards(items);
 
                 status.Text = (demo ? "示範資料" : "查詢完成 " + DateTime.Now.ToString("HH:mm:ss")) +
-                    "   ·   定期更新，點選時間可編輯預計重置時間（本機時間）";
+                    "  ·  點選時間可編輯預計重設時間（本機時間）";
             }
             catch (OperationCanceledException)
             {
