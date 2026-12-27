@@ -374,12 +374,29 @@ def require_mode(agent, info, mode, session):
         raise ValueError("Provider cannot safely continue this session")
 
 
+async def _snapshot_io(func, *args):
+    # Cancelling to_thread does not stop its thread. Always join before
+    # unwinding snapshot handles or reporting the result of cleanup.
+    operation = asyncio.create_task(asyncio.to_thread(func, *args))
+    try:
+        return await asyncio.shield(operation)
+    except asyncio.CancelledError:
+        await operation
+        raise
+
+
 async def _codex_read_directory(agent, executable, cwd, trees, env, deadline, cancelled, cleanup):
     from ._windows_readonly import snapshot
 
-    async def check(directory):
+    async def stopped():
         if await cancelled():
             return "cancelled"
+        if time.monotonic() >= deadline:
+            return "timed_out"
+
+    async def check(directory):
+        if state := await stopped():
+            return state
         samples = await asyncio.to_thread(workspace.read_samples, directory)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -388,16 +405,9 @@ async def _codex_read_directory(agent, executable, cwd, trees, env, deadline, ca
 
     access = await check(cwd)
     if access == "directory-denied":
-        if await cancelled():
-            return cwd, "cancelled"
-        # Cancelling to_thread does not stop its thread. Always join the
-        # copier before unwinding its handles and cleanup callbacks.
-        copying = asyncio.create_task(asyncio.to_thread(snapshot, cwd, trees, cleanup))
-        try:
-            directory = await asyncio.shield(copying)
-        except asyncio.CancelledError:
-            await copying
-            raise
+        if state := await stopped():
+            return cwd, state
+        directory = await _snapshot_io(snapshot, cwd, trees, cleanup)
         providers.validate_workspace(agent, directory)
         access = await check(directory)
         cwd = directory
@@ -405,12 +415,12 @@ async def _codex_read_directory(agent, executable, cwd, trees, env, deadline, ca
         return cwd, access
     if access != "readable":
         raise PermissionError("Codex sandbox cannot read working_directory")
-    return cwd, None
+    return cwd, await stopped()
 
 
 async def execute(store, root, ident, req):
     result, state, ws = {}, "failed", None
-    cleanup = ExitStack()
+    cleanup = None
     phase = "configuration"
     try:
         aid = req["agent_id"]
@@ -517,10 +527,12 @@ async def execute(store, root, ident, req):
         is_codex = agent.provider == "codex"
         # A lower current limit applies immediately. Never extend an existing request.
         timeout = min(req["timeout"], agent.timeout)
+        deadline = None
         if windows_read and argv[1:2] == ["exec"]:
             phase = "workspace"
             store.progress(ident, "Checking Codex sandbox read access")
             deadline = time.monotonic() + timeout
+            cleanup = ExitStack()
             try:
                 cwd, stopped = await _codex_read_directory(agent, argv[0], cwd, trees, env, deadline,
                                                            cancelled, cleanup)
@@ -529,9 +541,8 @@ async def execute(store, root, ident, req):
                 result["error"] = {"kind": kind, "field": "working_directory",
                                    "message": "Cannot prepare a safe, readable Codex working_directory"}
                 return
-            timeout = deadline - time.monotonic()
-            if stopped or timeout <= 0 or await cancelled():
-                state = stopped or ("timed_out" if timeout <= 0 else "cancelled")
+            if stopped:
+                state = stopped
                 result["error"] = {"kind": state, "message": "Codex workspace check " + state}
                 return
             if cwd != Path(ws["cwd"]):
@@ -541,6 +552,14 @@ async def execute(store, root, ident, req):
         store.progress(ident, "Provider process starting")
         if is_codex:
             offset = await asyncio.to_thread(providers.codex.resume_offset, agent.profile_directory, req["session_id"])
+            if deadline is not None:
+                # Include the slot wait, both probes and any resume lookup.
+                cancel = await cancelled()
+                timeout = deadline - time.monotonic()
+                if cancel or timeout <= 0:
+                    state = "cancelled" if cancel else "timed_out"
+                    result["error"] = {"kind": state, "message": "Codex workspace check " + state}
+                    return
             started = time.time()
         out, err, code, state = await run_process(argv, cwd, env, stdin, timeout, cancelled, progress)
         result["exit_code"] = code
@@ -576,7 +595,8 @@ async def execute(store, root, ident, req):
         result["error"] = {"kind": kind, "message": str(exc)[:1500]}
     finally:
         try:
-            cleanup.close()
+            if cleanup is not None:
+                await _snapshot_io(cleanup.close)
         except OSError:
             result["cleanup_error"] = "Could not remove the private read-only workspace"
             if state == "completed":

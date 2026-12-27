@@ -1,4 +1,5 @@
 """Codex exec with ChatGPT login and an explicit sandbox."""
+import asyncio
 import base64
 import json
 import os
@@ -6,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sys
+from weakref import WeakValueDictionary
 
 from ._guard import reject_paths, windows_program_data
 from ._output import json_objects, text_field
@@ -137,11 +139,44 @@ def read_check_command(executable, cwd, samples):
             "-NonInteractive", "-EncodedCommand", encoded]
 
 
+# A contended semaphore holds its loop. Keep it only while probes are using it.
+_read_slots = WeakValueDictionary()
+_READ_CHECK_TIMEOUT = 45
+
+
 async def check_read_access(executable, cwd, samples, env, timeout, cancelled):
-    args = read_check_command(executable, cwd, samples)
-    out, _, code, state = await run_process(args, cwd, env, None, min(timeout, 15), cancelled, lambda _: None)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    slots = _read_slots.setdefault(loop, asyncio.Semaphore(2))
+    # Only sandbox probes share these slots. Queue time comes out of the
+    # caller's budget, and worker cancellation is signalled by a callback.
+    while True:
+        if await cancelled():
+            return "cancelled"
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return "timed_out"
+        try:
+            async with asyncio.timeout(min(0.1, remaining)):
+                await slots.acquire()
+            break
+        except TimeoutError:
+            continue
+    try:
+        if await cancelled():
+            return "cancelled"
+        args = read_check_command(executable, cwd, samples)
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return "timed_out"
+        out, _, code, state = await run_process(args, cwd, env, None, min(remaining, _READ_CHECK_TIMEOUT),
+                                              cancelled, lambda _: None)
+    finally:
+        slots.release()
     if state != "completed":
         return state
+    if loop.time() >= deadline:
+        return "timed_out"
     marker = out.strip()
     if code or marker not in ("readable", "directory-denied"):
         raise RuntimeError("Codex sandbox could not verify working_directory and relative file access")

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 import uuid
 
 from .workspace import UNSAFE_ATTRIBUTES, sensitive
@@ -95,7 +96,27 @@ def _pin(directory, stack, access=0):
     return handle
 
 
-def _private_directory(path, stack):
+class _RemoveCreated:
+    """Run on the cleanup thread, in the original handle/child/parent order."""
+    def __init__(self):
+        # Bound the total backoff even if many of the copied files are locked.
+        self.remaining_ms = 3000
+
+    def __call__(self, remove):
+        for delay in (50, 100, 200, 400, 800):
+            try:
+                remove()
+                return
+            except OSError as exc:
+                # ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION only.
+                if getattr(exc, "winerror", None) not in (32, 33) or delay > self.remaining_ms:
+                    raise
+            self.remaining_ms -= delay
+            time.sleep(delay / 1000)
+        remove()
+
+
+def _private_directory(path, stack, remove):
     descriptor = ctypes.c_void_p()
     _check(_security.ConvertStringSecurityDescriptorToSecurityDescriptorW(
         _descriptor(), 1, ctypes.byref(descriptor), None))
@@ -103,7 +124,7 @@ def _private_directory(path, stack):
         attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
         # The protected DACL must apply at creation, even in a shared parent.
         _check(_kernel.CreateDirectoryW(str(path), ctypes.byref(attributes)))
-        stack.callback(path.rmdir)
+        stack.callback(remove, path.rmdir)
         handle = _pin(path, stack, 0x20000)  # READ_CONTROL
         actual = ctypes.c_void_p()
         status = _security.GetSecurityInfo(handle, 1, 5, None, None, None, None, ctypes.byref(actual))
@@ -150,10 +171,11 @@ def snapshot(source, trees, cleanup):
             or source.is_relative_to(trees) or trees.is_relative_to(source)):
         raise ValueError(_UNSAFE)
     target = trees / ("read-" + uuid.uuid4().hex)
+    remove = _RemoveCreated()
     with ExitStack() as inputs:
         _pin_tree(source, inputs)
         _pin_tree(trees, cleanup, create=True)
-        _private_directory(target, cleanup)
+        _private_directory(target, cleanup, remove)
         remaining = _MAX_BYTES
         observed = {}
 
@@ -175,7 +197,7 @@ def snapshot(source, trees, cleanup):
                     if stat.S_ISDIR(info.st_mode):
                         _pin(path, inputs)
                         dest.mkdir()
-                        cleanup.callback(dest.rmdir)
+                        cleanup.callback(remove, dest.rmdir)
                         _pin(dest, cleanup)
                         copy(path, dest, depth + 1)
                         continue
@@ -188,7 +210,7 @@ def snapshot(source, trees, cleanup):
                         raise ValueError(_UNSAFE)
                     observed[path] = info
                     with dest.open("xb") as output:
-                        cleanup.callback(dest.unlink)
+                        cleanup.callback(remove, dest.unlink)
                         data = stream.read(info.st_size + 1)
                         if len(data) != info.st_size:
                             raise ValueError(_UNSAFE)

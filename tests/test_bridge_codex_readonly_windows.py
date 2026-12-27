@@ -26,10 +26,10 @@ SUCCESS = ('{"type":"thread.started","thread_id":"' + SESSION + '"}\n'
            '{"type":"turn.completed"}')
 
 
-def fixture_directory(path, stack):
+def fixture_directory(path, stack, remove):
     # Exercise the native handle and copy paths without changing permissions.
     path.mkdir()
-    stack.callback(path.rmdir)
+    stack.callback(remove, path.rmdir)
     snapshots._pin(path, stack)
 
 
@@ -99,13 +99,13 @@ class SnapshotTests(Fixture, unittest.TestCase):
                 patch.object(snapshots._security, "GetSecurityInfo", security_info):
             actual = snapshots._descriptor()
             with ExitStack() as stack:
-                self.create_private(path, stack)
+                self.create_private(path, stack, snapshots._RemoveCreated())
                 self.assertTrue(path.is_dir())
                 self.assertIn("D:P", supplied[0])
                 self.assertIn("S-1-5-5-111-222", supplied[0])
             actual = f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FR;;;WD)"
             with self.assertRaises(PermissionError), ExitStack() as stack:
-                self.create_private(path, stack)
+                self.create_private(path, stack, snapshots._RemoveCreated())
             self.assertFalse(path.exists())
 
     def test_probe_script_checks_actual_location_and_reads_literal_names(self):
@@ -272,9 +272,9 @@ class ExecutionTests(Fixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.execute("directory-denied"))[0], "failed")
         self.run.assert_not_awaited()
         self.validate.side_effect = None
-        def cleanup_error(path, stack):
+        def cleanup_error(path, stack, remove):
             stack.callback(Mock(side_effect=PermissionError("fixture")))
-            fixture_directory(path, stack)
+            fixture_directory(path, stack, remove)
         self.private.side_effect = cleanup_error
         state, result = await self.execute("directory-denied", "readable")
         self.assertEqual((state, result["error"]["kind"]), ("failed", "workspace"))
