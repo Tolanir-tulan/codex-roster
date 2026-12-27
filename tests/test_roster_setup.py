@@ -131,7 +131,7 @@ class SetupTests(unittest.TestCase):
         # and provider discovery only in the temporary test package.
         with (folder / "ai_bridge/profile_manager.py").open("a", encoding="utf-8") as stream:
             stream.write('\ndef config_root(): return Path(os.environ["AI_BRIDGE_HOME"])\n'
-                         'def find_executable(*args): return None\n')
+                         'def find_executable(provider, explicit=None, *, refresh=False): return None\n')
         env = dict(os.environ, AI_BRIDGE_HOME=str(self.root / "全新 設定"))
         env.pop("AI_BRIDGE_WORKER_TASK", None)  # Simulate a desktop double click, quit immediately.
         (Path(env["AI_BRIDGE_HOME"]) / "profiles").mkdir(parents=True)
