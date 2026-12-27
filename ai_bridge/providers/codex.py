@@ -1,4 +1,5 @@
 """Codex exec with ChatGPT login and an explicit sandbox."""
+import base64
 import json
 import os
 from datetime import datetime
@@ -8,6 +9,7 @@ import sys
 
 from ._guard import reject_paths, windows_program_data
 from ._output import json_objects, text_field
+from ..process_manager import run_process
 
 
 MODES = ("read_only", "workspace_write")
@@ -65,11 +67,10 @@ def validate_customizations(agent, workspace):
             break
 
 
-def command(model, mode, session, prompt, *, reasoning_effort=None):
-    sandbox = "read-only" if mode == "read_only" else "workspace-write"
+def _config():
     config = [
         'cli_auth_credentials_store="file"', 'forced_login_method="chatgpt"',
-        'model_provider="openai"', 'approval_policy="never"', f'sandbox_mode="{sandbox}"',
+        'model_provider="openai"', 'approval_policy="never"',
         'web_search="disabled"', 'allow_login_shell=false', 'hooks={}', 'mcp_servers={}', 'plugins={}',
         'projects={}', 'sandbox_workspace_write.network_access=false',
         'sandbox_workspace_write.writable_roots=[]', 'sandbox_workspace_write.exclude_slash_tmp=true',
@@ -78,6 +79,12 @@ def command(model, mode, session, prompt, *, reasoning_effort=None):
     ]
     if os.name == "nt":
         config.extend(('windows.sandbox="unelevated"', 'features.prefer_mxc=true'))
+    return config
+
+
+def command(model, mode, session, prompt, *, reasoning_effort=None):
+    sandbox = "read-only" if mode == "read_only" else "workspace-write"
+    config = [*_config(), f'sandbox_mode="{sandbox}"']
     if reasoning_effort is not None:
         if not isinstance(reasoning_effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", reasoning_effort):
             raise ValueError("Invalid Codex reasoning effort")
@@ -91,6 +98,72 @@ def command(model, mode, session, prompt, *, reasoning_effort=None):
     if session:
         args.extend(("resume", session))
     return args + ["-"], prompt.encode("utf-8")
+
+
+# PowerShell can silently start in its install directory when the token cannot
+# traverse the requested cwd. Check both locations and read by relative path.
+# Only an explicit denial on the directory permits making a private copy.
+_READ_CHECK = r"""
+$ErrorActionPreference = 'Stop'
+$paths = ConvertFrom-Json -InputObject '__PATHS__'
+try {
+    $null = Get-ChildItem -Force -LiteralPath $paths.root | Select-Object -First 1
+} catch {
+    if ($_.CategoryInfo.Category -eq 'PermissionDenied' -or $_.Exception -is [UnauthorizedAccessException]) {
+        'directory-denied'
+        exit 0
+    }
+    exit 1
+}
+if ($PWD.ProviderPath -ine $paths.root -or [Environment]::CurrentDirectory -ine $paths.root) { exit 2 }
+foreach ($file in $paths.files) {
+    $null = Get-Content -LiteralPath $file -Encoding Byte -TotalCount 1
+}
+'readable'
+"""
+
+
+def read_check_command(executable, cwd, samples):
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    # Keep paths literal even with PowerShell metacharacters and smart quotes.
+    paths = json.dumps({"root": str(cwd), "files": samples}, ensure_ascii=True).replace("'", r"\u0027")
+    script = _READ_CHECK.replace("__PATHS__", paths)
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    args = [executable]
+    for value in _config():
+        args.extend(("-c", value))
+    return [*args, "sandbox", "--include-managed-config", "--cd", str(cwd),
+            "--permission-profile", ":read-only", "--", str(shell), "-NoProfile",
+            "-NonInteractive", "-EncodedCommand", encoded]
+
+
+async def check_read_access(executable, cwd, samples, env, timeout, cancelled):
+    args = read_check_command(executable, cwd, samples)
+    out, _, code, state = await run_process(args, cwd, env, None, min(timeout, 15), cancelled, lambda _: None)
+    if state != "completed":
+        return state
+    marker = out.strip()
+    if code or marker not in ("readable", "directory-denied"):
+        raise RuntimeError("Codex sandbox could not verify working_directory and relative file access")
+    return marker
+
+
+def workspace_denied(stdout, *directories):
+    """A completed turn can still contain a failed workspace command."""
+    roots = "|".join(re.escape(str(directory)) for directory in directories)
+    root = re.compile(f"(?:{roots})" + r"""(?=$|[\\\r\n'":)])""", re.I)
+    for event in json_objects(stdout):
+        item = event.get("item")
+        if (event.get("type") != "item.completed" or not isinstance(item, dict)
+                or item.get("type") != "command_execution"
+                or not (item.get("status") == "failed" or item.get("exit_code"))):
+            continue
+        output = text_field(item.get("aggregated_output")) or ""
+        command = text_field(item.get("command")) or ""
+        if (re.search(r"UnauthorizedAccess|PermissionDenied|permission denied|access (?:is )?denied", output, re.I)
+                and root.search((output + "\n" + command).replace("/", "\\"))):
+            return True
+    return False
 
 
 def parse(stdout):

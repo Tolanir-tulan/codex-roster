@@ -4,6 +4,7 @@ import difflib
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 
 from .process_manager import BACKGROUND_CREATION_FLAGS
@@ -11,6 +12,34 @@ from .security import private_file
 from .profile_manager import native_tool
 
 _MAX_DIFF = 1024 * 1024
+UNSAFE_ATTRIBUTES = stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_ENCRYPTED | stat.FILE_ATTRIBUTE_OFFLINE
+_SENSITIVE = re.compile(r"(^\.env(?:\.|$)|credential|secret|password|token|(^|\.)((pem|key|p12|pfx))$|^\.ssh$|^\.aws$)", re.I)
+
+
+def sensitive(path):
+    return private_file(path) or any(_SENSITIVE.search(part) for part in path.parts)
+
+
+def read_samples(root):
+    """Pick a bounded set of ordinary relative files without following links."""
+    pending, samples, remaining = [root], [], 128
+    while pending and remaining:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                remaining -= 1
+                path = directory / entry.name
+                relative = path.relative_to(root)
+                if not sensitive(relative) and not path.is_reserved():
+                    info = path.lstat()
+                    if not getattr(info, "st_file_attributes", 0) & UNSAFE_ATTRIBUTES:
+                        if stat.S_ISDIR(info.st_mode):
+                            pending.append(path)
+                        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                            samples.append(str(relative))
+                if not remaining or len(samples) >= 4:
+                    return samples
+    return samples
 
 
 def _name_status(output):
@@ -110,9 +139,8 @@ def review(workspace: dict) -> dict:
     names["added_files"].update(name for name in untracked if name)
     def safe_name(name):
         parts = Path(name).parts
-        sensitive = re.compile(r"(^\.env(?:\.|$)|credential|secret|password|token|(^|\.)((pem|key|p12|pfx))$|^\.ssh$|^\.aws$)", re.I)
         candidate = root / name
-        return bool(parts) and not private_file(Path(name)) and not any(sensitive.search(part) for part in parts) and candidate.resolve().is_relative_to(root.resolve()) and not any((root.joinpath(*parts[:i])).is_symlink() for i in range(1, len(parts) + 1))
+        return bool(parts) and not sensitive(Path(name)) and candidate.resolve().is_relative_to(root.resolve()) and not any((root.joinpath(*parts[:i])).is_symlink() for i in range(1, len(parts) + 1))
     withheld = sorted({name for name in [*(name for values in names.values() for name in values), *staged_files] if not safe_name(name)})
     safe_tracked = [name for values in names.values() for name in values if name not in untracked and safe_name(name)]
     # Small batches stay below Windows CreateProcess command-line limits.

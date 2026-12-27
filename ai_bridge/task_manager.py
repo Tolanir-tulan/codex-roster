@@ -1,7 +1,7 @@
 """Local task API and scheduler. Only the elected worker claims tasks."""
 import asyncio
 from collections import defaultdict
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, ExitStack
 import hashlib
 import json
 import math
@@ -32,7 +32,8 @@ async def _selection(agent, model, effort):
 
 
 def _needs_directory_probe(agent, mode):
-    return mode == "read_only" and agent.provider in ("antigravity", "claude")
+    return mode == "read_only" and (agent.provider in ("antigravity", "claude")
+                                    or (os.name == "nt" and agent.provider == "codex"))
 
 
 def _probe_directory(path):
@@ -373,8 +374,43 @@ def require_mode(agent, info, mode, session):
         raise ValueError("Provider cannot safely continue this session")
 
 
+async def _codex_read_directory(agent, executable, cwd, trees, env, deadline, cancelled, cleanup):
+    from ._windows_readonly import snapshot
+
+    async def check(directory):
+        if await cancelled():
+            return "cancelled"
+        samples = await asyncio.to_thread(workspace.read_samples, directory)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "timed_out"
+        return await providers.codex.check_read_access(executable, directory, samples, env, remaining, cancelled)
+
+    access = await check(cwd)
+    if access == "directory-denied":
+        if await cancelled():
+            return cwd, "cancelled"
+        # Cancelling to_thread does not stop its thread. Always join the
+        # copier before unwinding its handles and cleanup callbacks.
+        copying = asyncio.create_task(asyncio.to_thread(snapshot, cwd, trees, cleanup))
+        try:
+            directory = await asyncio.shield(copying)
+        except asyncio.CancelledError:
+            await copying
+            raise
+        providers.validate_workspace(agent, directory)
+        access = await check(directory)
+        cwd = directory
+    if access in ("cancelled", "timed_out"):
+        return cwd, access
+    if access != "readable":
+        raise PermissionError("Codex sandbox cannot read working_directory")
+    return cwd, None
+
+
 async def execute(store, root, ident, req):
     result, state, ws = {}, "failed", None
+    cleanup = ExitStack()
     phase = "configuration"
     try:
         aid = req["agent_id"]
@@ -427,8 +463,11 @@ async def execute(store, root, ident, req):
             kind = "permission_denied" if isinstance(exc, PermissionError) else "workspace"
             result["error"] = {"kind": kind, "message": _DIRECTORY_ERROR, "field": "working_directory"}
             return
-        store.checkpoint(ident, ws)
         cwd = Path(ws["cwd"]).resolve()
+        windows_read = os.name == "nt" and agent.provider == "codex" and ws.get("mode") == "read_only"
+        if windows_read and cwd != Path(req["working_directory"]):
+            raise ValueError("The submitted working_directory changed before execution")
+        store.checkpoint(ident, ws)
         providers.validate_workspace(agent, cwd)
         prompt = context(req["prompt"], req["context_files"], cwd)
         if agent.provider == "claude":
@@ -475,13 +514,34 @@ async def execute(store, root, ident, req):
                         break
                 store.progress(ident, f"{note} ({count} characters received)")
                 last = time.monotonic()
-        store.progress(ident, "Provider process starting")
         is_codex = agent.provider == "codex"
+        # A lower current limit applies immediately. Never extend an existing request.
+        timeout = min(req["timeout"], agent.timeout)
+        if windows_read and argv[1:2] == ["exec"]:
+            phase = "workspace"
+            store.progress(ident, "Checking Codex sandbox read access")
+            deadline = time.monotonic() + timeout
+            try:
+                cwd, stopped = await _codex_read_directory(agent, argv[0], cwd, trees, env, deadline,
+                                                           cancelled, cleanup)
+            except OSError as exc:
+                kind = "permission_denied" if isinstance(exc, PermissionError) else "workspace"
+                result["error"] = {"kind": kind, "field": "working_directory",
+                                   "message": "Cannot prepare a safe, readable Codex working_directory"}
+                return
+            timeout = deadline - time.monotonic()
+            if stopped or timeout <= 0 or await cancelled():
+                state = stopped or ("timed_out" if timeout <= 0 else "cancelled")
+                result["error"] = {"kind": state, "message": "Codex workspace check " + state}
+                return
+            if cwd != Path(ws["cwd"]):
+                # History and resume are bound to the source, never a disposable path.
+                store.checkpoint(ident, {**ws, "read_only_snapshot": True})
+            phase = "execution"
+        store.progress(ident, "Provider process starting")
         if is_codex:
             offset = await asyncio.to_thread(providers.codex.resume_offset, agent.profile_directory, req["session_id"])
             started = time.time()
-        # A lower current limit applies immediately. Never extend an existing request.
-        timeout = min(req["timeout"], agent.timeout)
         out, err, code, state = await run_process(argv, cwd, env, stdin, timeout, cancelled, progress)
         result["exit_code"] = code
         # Logging must be allowed both at submission and at execution.
@@ -496,6 +556,11 @@ async def execute(store, root, ident, req):
             result.update(providers.parse_result(agent.provider, out, err, code))
             if code or result.get("error"):
                 state = "failed"
+            elif windows_read and providers.codex.workspace_denied(out, cwd, ws["cwd"]):
+                state = "failed"
+                result.update(final_response=None, session_id=None, error={
+                    "kind": "permission_denied", "field": "working_directory",
+                    "message": "Codex reported denied access to working_directory during execution"})
         else:
             result["error"] = {"kind": state, "message": "Provider execution " + state}
         if is_codex:
@@ -510,6 +575,13 @@ async def execute(store, root, ident, req):
             kind = "authentication"
         result["error"] = {"kind": kind, "message": str(exc)[:1500]}
     finally:
+        try:
+            cleanup.close()
+        except OSError:
+            result["cleanup_error"] = "Could not remove the private read-only workspace"
+            if state == "completed":
+                state = "failed"
+                result["error"] = {"kind": "workspace", "message": result["cleanup_error"]}
         if ws and ws.get("worktree"):
             try:
                 result["changes"] = await asyncio.to_thread(workspace.review, ws)
