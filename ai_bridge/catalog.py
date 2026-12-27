@@ -108,7 +108,22 @@ def claude_note(probe):
     return prefix + "CLI 已登入，僅限文字。模型權限依訂閱而定，CLI 不提供剩餘額度。"
 
 
-async def _one(agent):
+async def _codex_text_probe(agent):
+    # Retry a transient inspection once, never a negative login or capability check.
+    try:
+        probe = await inspect_agent(agent)
+    except OSError as exc:
+        if (not isinstance(exc, (TimeoutError, BlockingIOError, ConnectionError))
+                and getattr(exc, "winerror", None) not in (32, 33)):
+            raise
+    else:
+        if not probe.get("transient"):
+            return probe
+    await asyncio.sleep(.15)
+    return await inspect_agent(agent)
+
+
+async def _one(agent, *, codex_text_only=False):
     if agent.provider == "claude":
         enabled = agent.enabled and "read_only" in agent.modes
         try:
@@ -133,11 +148,16 @@ async def _one(agent):
         image = disabled("image", " Nano Banana 2") if agent.provider == "antigravity" else None
         sources = [disabled(kind, name) for kind, name in kinds]
         return sources, image, {}, {}, {}, None
-    probe, quota, model = await asyncio.gather(
-        inspect_agent(agent),
-        codex_quota(agent, include_sample=True) if agent.provider == "codex" else google_quota(agent),
-        _agy_model(agent) if agent.provider == "antigravity" else _codex_image(agent),
-        return_exceptions=True)
+    if codex_text_only:
+        probe, quota = await asyncio.gather(
+            _codex_text_probe(agent), codex_quota(agent, include_sample=True), return_exceptions=True)
+        model = None
+    else:
+        probe, quota, model = await asyncio.gather(
+            inspect_agent(agent),
+            codex_quota(agent, include_sample=True) if agent.provider == "codex" else google_quota(agent),
+            _agy_model(agent) if agent.provider == "antigravity" else _codex_image(agent),
+            return_exceptions=True)
     sample = None
     if agent.provider == "codex" and isinstance(quota, tuple) and len(quota) == 2:
         quota, sample = quota
@@ -149,6 +169,8 @@ async def _one(agent):
         usable = False
     if probe.get("authentication") in ("required", "unauthenticated"):
         usable = False
+    if codex_text_only and probe.get("authentication") != "authenticated":
+        usable = False
     models = model if agent.provider == "antigravity" and isinstance(model, dict) else {}
     sources = []
     for kind, name in kinds:
@@ -156,6 +178,8 @@ async def _one(agent):
         note = ("此代理程式目前無法安全使用，請檢查安裝、登入及設定。" if not usable else
                 "目前無法從官方模型清單確認此模型；仍可查看共用額度。" if not target else "可供橋接使用。")
         sources.append({"Id": agent.id + ":" + kind, "Name": agent.display_name + name, "Available": target, "Note": note})
+        if codex_text_only:
+            sources[-1]["Modes"] = tuple(mode for mode in agent.modes if mode in probe.get("modes", ()))
     image = None
     if agent.provider == "antigravity":
         image = {"Id": agent.id + ":image", "Name": agent.display_name + " Nano Banana 2", "Available": usable,
@@ -166,9 +190,9 @@ async def _one(agent):
     return sources, image, models, _windows(quota, agent.provider), _windows(quota, agent.provider, "gemini") if agent.provider == "antigravity" else {}, sample
 
 
-async def discover(agents):
+async def discover(agents, *, codex_text_only=False):
     selected = [agent for agent in agents.values() if agent.provider in {"codex", "antigravity", "claude"}]
-    results = await asyncio.gather(*(_one(agent) for agent in selected))
+    results = await asyncio.gather(*(_one(agent, codex_text_only=codex_text_only) for agent in selected))
     catalog = {"ImageOptions": [{"Id": "primary:image", "Name": "Codex 內建生圖", "Available": True,
                                  "Note": "使用目前主控的生圖工具，未指定固定版本。"}],
                "Sources": [], "models": {}, "quotas": {}, "samples": {}}

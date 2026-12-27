@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .codex_quota import app_server_query
 from .profile_manager import config_root, load_agents
+from .providers import codex_probe_key, shared_probe
 from .storage import Store
 
 SECONDARY = "codex-secondary"
@@ -56,10 +57,21 @@ async def _inventory(call):
 
 
 async def inventory(agent):
+    from . import roles
+
     if not agent or agent.provider != "codex" or not agent.enabled or not agent.profile_directory or not agent.executable:
         return [], "找不到可用的副 Codex CLI 或獨立設定檔。"
     try:
-        models = await app_server_query(agent, _inventory, timeout=12)
+        # Only the live account/model read is shared. Validate each request's
+        # chosen model and reasoning effort independently in resolve_selection.
+        identity = roles.profile_id(agent.profile_directory)
+        if identity:
+            key = codex_probe_key(agent, identity)
+            models = await shared_probe(key, app_server_query, agent, _inventory, timeout=12)
+            if roles.profile_id(agent.profile_directory) != identity:
+                return [], _UNAVAILABLE
+        else:
+            models = await app_server_query(agent, _inventory, timeout=12)
     except TimeoutError:
         return [], "副 Codex 模型清單查詢逾時，請重新整理或選擇 Automatic。"
     except (OSError, ValueError, TypeError, asyncio.LimitOverrunError):

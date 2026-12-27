@@ -8,8 +8,10 @@ import tempfile
 
 from . import budget, roles
 from .catalog import _codex_image, discover
+from .codex_models import SECONDARY
 from .process_manager import BACKGROUND_CREATION_FLAGS
 from .profile_manager import REPO, config_root, load_agents
+from .providers import codex_probe_key, shared_probe
 
 OPS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le, "=": operator.eq}
 WINDOWS = ("minimum", "five_hour", "weekly")
@@ -120,10 +122,13 @@ async def primary_quota():
     return {}
 
 
-async def snapshot(agents):
+async def snapshot(agents, *, codex_text_only=False):
     if "primary" in agents:
         raise ValueError("請將 Bridge 的 primary 代理改名，避免與主控混淆。")
-    catalog, primary = await asyncio.gather(discover(agents), primary_quota())
+    if codex_text_only:
+        catalog, primary = await discover(agents, codex_text_only=True), {}
+    else:
+        catalog, primary = await asyncio.gather(discover(agents), primary_quota())
     catalog["Sources"].insert(0, {"Id": PRIMARY, "Name": "主 Codex", "Available": True,
                                   "Note": "由目前的 Codex 對話處理，不切換登入帳號。"})
     catalog["quotas"][PRIMARY] = primary.get("windows", {})
@@ -132,6 +137,8 @@ async def snapshot(agents):
     catalog["modes"] = {a.id + ":gpt": a.modes if a.provider == "codex" else ("read_only",)
                         for a in agents.values()}
     for source in catalog["Sources"]:
+        if codex_text_only and "Modes" in source:
+            catalog["modes"][source["Id"]] = source["Modes"]
         if source.get("TargetOnly") or source["Id"].endswith((":opus", ":sonnet", ":orchestrator", ":orchestrator-neon")):
             catalog["modes"][source["Id"]] = ("read_only",)
     catalog["modes"][PRIMARY] = ("read_only", "workspace_write")
@@ -141,6 +148,18 @@ async def snapshot(agents):
         amount = remaining(catalog["quotas"][source["Id"]])
         source["Note"] += " 最低剩餘 " + (f"{amount:g}%" if amount is not None else "未知")
     return catalog
+
+
+async def _secondary_snapshot(agents, ids, physical):
+    # Only share the physical read. Each request still applies its own bindings,
+    # budget state and execution mode, including when the two roles are reversed.
+    if physical == "primary":
+        return await shared_probe((physical, ids.get(physical)), snapshot, {})
+    agent = agents.get(physical)
+    if not agent or agent.provider != "codex":
+        raise ValueError("Requested GPT model is unavailable")
+    key = codex_probe_key(agent, ids.get(physical))
+    return await shared_probe(key, snapshot, {physical: agent}, codex_text_only=True)
 
 
 def account_states(ids, mapping, samples):
@@ -340,10 +359,18 @@ async def resolve(kind, target=None, mode="read_only", task_fit="general"):
         raise ValueError("Invalid task fit")
     if kind not in ("image", "gpt") or mode not in ("read_only", "workspace_write"):
         raise ValueError("Invalid routing request")
-    agents = load_agents()
     settings = read_settings()
     if not isinstance(settings, dict):
         raise ValueError("Invalid Roster preferences")
+    explicit_secondary = kind == "gpt" and target == SECONDARY + ":gpt"
+    if explicit_secondary:
+        physical = SECONDARY
+        if settings.get(roles.ROLES[SECONDARY]):
+            # Resolve a pinned role against metadata before looking up any CLI.
+            physical = roles.bindings(settings, roles.signed_in(load_agents(resolve_for=())))[SECONDARY]
+        agents = load_agents(resolve_for=(physical,))
+    else:
+        agents = load_agents()
     if "primary" in agents:
         raise ValueError("The primary role is reserved")
     pinned = any(settings.get(field) for field in roles.ROLES.values())
@@ -357,7 +384,13 @@ async def resolve(kind, target=None, mode="read_only", task_fit="general"):
             raise ValueError("Invalid image target")
         reason = None
     else:
-        catalog = assigned_catalog(await snapshot(agents), ids, mapping)
+        if explicit_secondary:
+            if mapping[SECONDARY] != physical:
+                raise ValueError("Codex profile changed while routing. Refresh Roster.")
+            raw = await _secondary_snapshot(agents, ids, physical)
+        else:
+            raw = await snapshot(agents)
+        catalog = assigned_catalog(raw, ids, mapping)
         if target is None:
             key, reason = choose(validate({**settings, "Image": "primary:image"}, catalog), catalog, mode, task_fit)
         else:
@@ -384,10 +417,11 @@ async def resolve(kind, target=None, mode="read_only", task_fit="general"):
     result = {"target": key}
     if reason:
         result["reason"] = reason
-    if pinned and role in mapping and ids.get(actual):
-        if roles.signed_in(agents).get(actual) != ids[actual]:
+    if explicit_secondary or (pinned and role in mapping and ids.get(actual)):
+        if roles.signed_in(agents).get(actual) != ids.get(actual):
             raise ValueError("Codex profile changed while routing. Refresh Roster.")
-        result["_profile"] = ids[actual]
+        if pinned and ids.get(actual):
+            result["_profile"] = ids[actual]
     if actual == "primary":
         result["action"] = "primary_image_tool" if kind == "image" else "primary"
         return result

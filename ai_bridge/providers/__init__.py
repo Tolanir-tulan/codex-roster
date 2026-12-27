@@ -16,6 +16,29 @@ from ..process_manager import BACKGROUND_CREATION_FLAGS
 _PROVIDERS = {"claude": claude, "codex": codex, "antigravity": antigravity, "gemini": gemini}
 _SESSION = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", re.I)
 _VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)(?:[-+][\w.-]+)?\b")
+_probes = {}
+
+
+def codex_probe_key(agent, identity):
+    return (agent.id, identity, agent.profile_directory, agent.executable,
+            agent.auto_executable, agent.enabled, tuple(agent.modes), agent.model)
+
+
+async def shared_probe(key, probe, *args, **kwargs):
+    """Share only overlapping reads on the same event loop, including their failures."""
+    key = (asyncio.get_running_loop(), probe, key)
+    task = _probes.get(key)
+    if task is None or task.done():
+        task = _probes[key] = asyncio.create_task(probe(*args, **kwargs))
+
+        def finished(done):
+            if _probes.get(key) is done:
+                del _probes[key]
+            if not done.cancelled():
+                done.exception()  # The last waiter may have been cancelled.
+
+        task.add_done_callback(finished)
+    return await asyncio.shield(task)
 
 
 def _executable(agent):
@@ -108,6 +131,11 @@ async def _probe(argv, env, cwd):
     return process.returncode, (stdout + b"\n" + stderr).decode("utf-8", errors="replace")
 
 
+async def _run_checks(checks, env):
+    with tempfile.TemporaryDirectory(prefix="ai-bridge-probe-") as cwd:
+        return await asyncio.gather(*(_probe(command, env, cwd) for command in checks))
+
+
 async def inspect_agent(agent) -> dict:
     from ..profile_manager import agent_env
 
@@ -123,19 +151,31 @@ async def inspect_agent(agent) -> dict:
     adapter = _PROVIDERS[agent.provider]
     if adapter is claude:
         result["bundled"] = claude_desktop.bundled(Path(agent.executable))
-    with tempfile.TemporaryDirectory(prefix="ai-bridge-probe-") as cwd:
-        checks = [executable + ["--version"], executable + adapter.HELP]
-        reason = None
-        try:
-            adapter.validate_customizations(agent, None)
-        except (OSError, ValueError) as error:
-            reason = str(error)
-        if agent.provider == "codex" and reason is None:
-            checks += [executable + ["exec", "resume", "--help"], executable + codex.LOGIN_STATUS]
+    checks = [executable + ["--version"], executable + adapter.HELP]
+    reason = None
+    try:
+        adapter.validate_customizations(agent, None)
+    except (OSError, ValueError) as error:
+        reason = str(error)
+    if adapter is codex and reason is None:
+        from ..roles import profile_id
+        checks += [executable + ["exec", "resume", "--help"], executable + codex.LOGIN_STATUS]
+        # Submission rechecks the CLI after routing. Validate each caller's executable,
+        # environment and customizations above before sharing concurrent subprocesses.
+        key = (codex_probe_key(agent, profile_id(agent.profile_directory)), executable[0], tuple(sorted(env.items())))
+        responses = await shared_probe(key, _run_checks, checks, env)
+    else:
         if adapter is claude and reason is None:
             checks.append(executable + claude.LOGIN_STATUS)
-        (version_code, version_text), (help_code, help_text), *additional = await asyncio.gather(
-            *(_probe(command, env, cwd) for command in checks))
+        responses = await _run_checks(checks, env)
+    (version_code, version_text), (help_code, help_text), *additional = responses
+    if adapter is codex and additional:
+        # Only launch errors and timeouts have a string status. A CLI exit code,
+        # unsupported flags or a signed-out profile are not transport failures.
+        login_code, login_text = additional[-1]
+        if (any(isinstance(code, str) for code in (version_code, help_code, login_code))
+                and codex.authentication(login_code, login_text) != "required"):
+            result["transient"] = True
     version = _VERSION.search(version_text) if version_code == 0 else None
     if version is None:
         message = "The executable did not report a version"
