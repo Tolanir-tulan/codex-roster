@@ -1,6 +1,6 @@
 # Windows x64 首次使用與換機
 
-以下頁面名稱與快捷鍵適用於這個 checkout。其他版本的可攜版請對照該版 ZIP 隨附的說明。
+以下頁面名稱與快捷鍵適用於左側有四個分區的版本。若使用其他版本，請參閱該版 ZIP 隨附的說明。
 
 1. 從 [Codex Roster 下載頁](https://codexroster.tolanir.com/) 取得完整 ZIP，解壓縮到固定資料夾，例如 `%LOCALAPPDATA%\我的工具\Codex Roster`。請勿直接在壓縮檔裡執行。每位 Windows 使用者各自操作，無須建立或複製 .venv。
 2. 雙擊 **Setup-Roster.cmd**。需要 .NET Framework 4.8 和 [Python 3.11 以上 x64](https://www.python.org/downloads/windows/)。安裝 Python 時勾選 launcher 與加入 PATH，或執行 `winget install -e --id Python.Python.3.12`。裝好再雙擊。腳本先測試 py -3，再測試 python。Bridge 只用標準函式庫。

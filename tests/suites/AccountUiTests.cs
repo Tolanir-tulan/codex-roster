@@ -217,6 +217,8 @@ namespace CodexAccountSwitcher
                     window.WindowState = WindowState.Minimized;
                     flush();
                     Check(!tasks.Scheduled && !tasks.History.Current && tasks.History.Confirmation == null);
+                    Click(view, "CancelTask");
+                    Check(commands.Count == 2 && tasks.History.Confirmation == null);
                     pending = new TaskCompletionSource<string>();
                     window.WindowState = WindowState.Normal;
                     flush();
@@ -226,6 +228,7 @@ namespace CodexAccountSwitcher
                     Check(list.SelectedItem == selected && tasks.Scheduled);
                     pending = new TaskCompletionSource<string>();
                     Click(view, "CancelTask");
+                    Check(commands.Count == 3 && tasks.History.Confirmation == second.task_id);
                     Click(view, "CancelTask");
                     Check(commands.Count == 4 && commands.Last() == second.task_id && !tasks.Scheduled);
                     pending.SetResult("invalid");
@@ -270,6 +273,134 @@ namespace CodexAccountSwitcher
                 Check(history.Confirmation == null && !history.CanCancel(entry) && entry.State == "取消中");
                 history.Invalidate();
                 Check(history.RequestCancel(history.Items[1]) == null && history.Confirmation == null);
+            });
+            test("Task history leaves 100 unchanged finished entries and their bindings alone", delegate
+            {
+                var history = new TaskHistory();
+                var batch = Enumerable.Range(0, 100).Select(i => new BridgeTask {
+                    task_id = i.ToString("x32"), task_name = "專案 " + i, status = "completed", elapsed_seconds = i
+                }).ToArray();
+                history.Replace(batch);
+                var original = history.Items.ToArray();
+                var changed = new List<string>();
+                int edits = 0;
+                history.Items.CollectionChanged += delegate { edits++; };
+                foreach (var entry in original)
+                    entry.PropertyChanged += (sender, e) => changed.Add(e.PropertyName);
+                history.Replace(Json.Decode<BridgeTask[]>(Json.Encode(batch)));
+                Check(edits == 0 && changed.Count == 0 && history.Items.SequenceEqual(original));
+                batch[99].actual_model = "luna";
+                history.Replace(batch);
+                Check(edits == 0 && changed.SequenceEqual(new[] { "Actual" }) && original[99].Actual.Contains("luna"));
+                history.Filter("0000A", TaskFilter.All);
+                Check(history.Items.Single() == original[10]);
+                history.Filter("", TaskFilter.All);
+                Check(history.Items.SequenceEqual(original));
+            });
+            test("Task search filters the current 100 locally and keeps selection, focus and cancellation tied to visible IDs", delegate
+            {
+                var states = new[] { "running", "queued", "failed", "timed_out", "interrupted", "cancelled" };
+                var batch = Enumerable.Range(0, 100).Select(i => new BridgeTask {
+                    task_id = i.ToString("x32"), task_name = "專案 " + i, provider = "Codex", agent_id = "Team-" + i % 4,
+                    progress = "progress-only", status = i < states.Length ? states[i] : "completed"
+                }).ToArray();
+                batch[1].task_name = new string('W', 220) + " Alpha 版本";
+                var reads = new List<string>();
+                var view = new MainView(true, false, (token, id) => {
+                    reads.Add(id);
+                    return Task.FromResult(Json.Encode(batch));
+                });
+                try
+                {
+                    var window = view.Window;
+                    window.Width = window.MinWidth;
+                    window.Height = window.MinHeight;
+                    window.Opacity = 0;
+                    window.ShowActivated = window.ShowInTaskbar = false;
+                    window.Show();
+                    var tasks = view.Tasks;
+                    var list = (ListBox)window.FindName("TaskList");
+                    var search = (TextBox)window.FindName("TaskSearch");
+                    var filter = (ComboBox)window.FindName("TaskFilter");
+                    var summary = (TextBlock)window.FindName("TaskSummary");
+                    var matches = (TextBlock)window.FindName("TaskMatches");
+                    var detail = (FrameworkElement)window.FindName("TaskDetails");
+                    var empty = (TextBlock)window.FindName("TaskEmpty");
+                    Check(!tasks.Shortcut(Key.F, ModifierKeys.Control));
+                    view.Workspace.Select(Section.Tasks);
+                    window.UpdateLayout();
+                    Check(list.Items.Count == 100 && summary.Text.Contains("執行中 1") && summary.Text.Contains("排隊中 1"));
+                    string total = summary.Text;
+                    search.Text = "專案 99";
+                    window.UpdateLayout();
+                    var last = (TaskEntry)list.SelectedItem;
+                    Check(last.Id == batch[99].task_id);
+                    Click(view, "TaskSearchClear");
+                    window.UpdateLayout();
+                    var card = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(last);
+                    Check(list.SelectedItem == last && card != null && card.IsVisible);
+                    double top = card.TranslatePoint(new Point(), list).Y;
+                    Check(top >= 0 && top + card.ActualHeight <= list.ActualHeight + 1);
+                    filter.SelectedIndex = (int)TaskFilter.Abnormal;
+                    Check(list.Items.Cast<TaskEntry>().Select(e => e.State).SequenceEqual(new[] { "失敗", "逾時", "已中斷" }));
+                    filter.SelectedIndex = (int)TaskFilter.Cancelled;
+                    Check(list.Items.Count == 1 && ((TaskEntry)list.SelectedItem).State == "已取消");
+                    filter.SelectedIndex = (int)TaskFilter.Completed;
+                    Check(list.Items.Count == 94);
+                    filter.SelectedIndex = (int)TaskFilter.Active;
+                    Check(list.Items.Count == 2);
+                    list.SelectedIndex = 1;
+                    var selected = (TaskEntry)list.SelectedItem;
+                    search.Text = "  aLPHa ";
+                    Check(list.Items.Count == 1 && list.SelectedItem == selected && selected.Title == batch[1].task_name);
+                    Check(matches.Text == "符合 1 筆" && summary.Text == total);
+                    Check(tasks.Shortcut(Key.F, ModifierKeys.Control) && search.SelectedText == search.Text);
+                    batch[1].progress = "已排入佇列";
+                    tasks.Bind(batch);
+                    window.UpdateLayout();
+                    Check(search.IsFocused && search.SelectedText == search.Text && Button(view, "TaskSearchClear").IsVisible);
+                    Check(list.SelectedItem == selected && selected.Progress == batch[1].progress);
+                    Check(tasks.Shortcut(Key.Escape, ModifierKeys.None) && search.Text == "" && list.Items.Count == 2);
+                    Check(list.SelectedItem == selected && filter.SelectedIndex == (int)TaskFilter.Active);
+                    Click(view, "CancelTask");
+                    search.Text = "eAm-0";
+                    Check(tasks.History.Confirmation == null && list.Items.Count == 1 && list.SelectedItem != selected);
+                    Click(view, "CancelTask");
+                    Check(tasks.History.Confirmation == batch[0].task_id && reads.Count == 1);
+                    search.Text = "progress-only";
+                    window.UpdateLayout();
+                    Check(empty.IsVisible && empty.Text.Contains("查無") && matches.Text == "符合 0 筆" && summary.Text == total);
+                    Check(list.SelectedItem == null && detail.DataContext == null && !detail.IsVisible && !Button(view, "CancelTask").IsVisible);
+                    Click(view, "CancelTask");
+                    Check(tasks.History.Confirmation == null && reads.Count == 1);
+                    Click(view, "TaskSearchClear");
+                    Check(search.Text == "" && list.Items.Count == 2 && !empty.IsVisible);
+                    search.Text = "odEX";
+                    list.SelectedItem = selected;
+                    Click(view, "CancelTask");
+                    view.Workspace.Select(Section.Accounts);
+                    Check(!tasks.Shortcut(Key.Escape, ModifierKeys.None) && tasks.History.Confirmation == null);
+                    view.Workspace.Select(Section.Tasks);
+                    Check(search.Text == "odEX" && list.Items.Count == 2 && list.SelectedItem == selected && reads.Count == 2);
+                    Click(view, "CancelTask");
+                    Check(reads.Count == 2 && tasks.History.Confirmation == selected.Id);
+                    batch[1].status = "completed";
+                    Click(view, "TaskRefresh");
+                    Check(list.Items.Count == 1 && list.SelectedItem != selected && tasks.History.Confirmation == null);
+                    Check(summary.Text.Contains("排隊中 0") && reads.Count == 3);
+                    Click(view, "CancelTask");
+                    batch[0].provider = "Other";
+                    Click(view, "TaskRefresh");
+                    Check(list.Items.Count == 0 && tasks.History.Confirmation == null && empty.IsVisible);
+                    batch[1].status = "queued";
+                    Click(view, "TaskRefresh");
+                    Check(list.Items.Count == 1 && list.SelectedItem == selected && reads.All(id => id == null));
+                    Click(view, "CancelTask");
+                    Check(reads.Count == 5);
+                    Click(view, "CancelTask");
+                    Check(reads.Count == 6 && reads.Last() == batch[1].task_id);
+                }
+                finally { view.Window.Close(); }
             });
             test("Dispatch roles distinguish local login, pending profiles and ambiguous or stale identities", delegate
             {

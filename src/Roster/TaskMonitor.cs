@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
@@ -7,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -32,20 +34,57 @@ namespace CodexAccountSwitcher
         public string actual_reasoning_effort { get; set; }
         public string actual_source { get; set; }
 
+        internal BridgeTask Snapshot() { return (BridgeTask)MemberwiseClone(); }
     }
+
+    internal enum TaskFilter { All, Active, Completed, Abnormal, Cancelled }
 
     // Stable identity for the WPF item container. Only the underlying sample
     // changes when the service returns a new ordering or progress report.
     public sealed class TaskEntry : INotifyPropertyChanged
     {
         private BridgeTask sample;
-        internal TaskEntry(BridgeTask sample) { this.sample = sample; }
+        internal TaskEntry(BridgeTask sample) { this.sample = sample.Snapshot(); }
         public event PropertyChangedEventHandler PropertyChanged;
         internal void Update(BridgeTask next)
         {
-            sample = next;
+            var old = sample;
+            sample = next.Snapshot();
+            if (old.task_name != next.task_name) Changed("Title");
+            if (old.provider != next.provider || old.agent_id != next.agent_id) Changed("Source");
+            if (old.progress != next.progress) Changed("Progress");
+            if (old.error_summary != next.error_summary) Changed("Error");
+            if (old.status != next.status) Changed("StateColor");
+            if (old.status != next.status || old.cancel_requested != next.cancel_requested) Changed("State");
+            if (old.requested_model != next.requested_model || old.requested_reasoning_effort != next.requested_reasoning_effort)
+                Changed("Requested");
+            if (old.actual_model != next.actual_model || old.actual_reasoning_effort != next.actual_reasoning_effort ||
+                old.actual_source != next.actual_source) Changed("Actual");
+            if (old.created_at != next.created_at || old.started_at != next.started_at || old.ended_at != next.ended_at ||
+                old.elapsed_seconds != next.elapsed_seconds) Changed("Times");
+        }
+        private void Changed(string name)
+        {
             var handler = PropertyChanged;
-            if (handler != null) handler(this, new PropertyChangedEventArgs(null));
+            if (handler != null) handler(this, new PropertyChangedEventArgs(name));
+        }
+        private bool MatchesStatus(TaskFilter filter)
+        {
+            switch (filter)
+            {
+                case TaskFilter.Active: return sample.status == "running" || sample.status == "queued";
+                case TaskFilter.Completed: return sample.status == "completed";
+                case TaskFilter.Abnormal:
+                    return sample.status == "failed" || sample.status == "timed_out" || sample.status == "interrupted";
+                case TaskFilter.Cancelled: return sample.status == "cancelled";
+                default: return true;
+            }
+        }
+        internal bool Matches(string query, TaskFilter filter)
+        {
+            if (!MatchesStatus(filter)) return false;
+            return query.Length == 0 || Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                Source.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 || Id.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
         }
         public string Id { get { return sample.task_id; } }
         public string Title { get { return String.IsNullOrWhiteSpace(sample.task_name) ? "未命名任務" : sample.task_name; } }
@@ -77,7 +116,7 @@ namespace CodexAccountSwitcher
                 }
             }
         }
-        internal bool CanCancel { get { return !sample.cancel_requested && (sample.status == "running" || sample.status == "queued"); } }
+        internal bool CanCancel { get { return !sample.cancel_requested && MatchesStatus(TaskFilter.Active); } }
         public string State
         {
             get
@@ -110,7 +149,11 @@ namespace CodexAccountSwitcher
 
     internal sealed class TaskHistory
     {
+        private TaskEntry[] recent = new TaskEntry[0];
+        private string query = "";
+        private TaskFilter filter;
         internal readonly ObservableCollection<TaskEntry> Items = new ObservableCollection<TaskEntry>();
+        internal int Total { get { return recent.Length; } }
         internal string Confirmation { get; private set; }
         internal bool Current { get; private set; }
         internal string Summary { get; private set; }
@@ -119,24 +162,42 @@ namespace CodexAccountSwitcher
         {
             if (tasks == null || tasks.Length > 100 || tasks.Any(t => t == null || !BridgeQuotaReader.IsTaskId(t.task_id)) ||
                 tasks.Select(t => t.task_id).Distinct().Count() != tasks.Length) throw new ArgumentException();
-            var existing = Items.ToDictionary(item => item.Id);
-            for (int i = 0; i < tasks.Length; i++)
-            {
-                var task = tasks[i];
+            var existing = recent.ToDictionary(item => item.Id);
+            recent = tasks.Select(task => {
                 TaskEntry entry;
-                if (!existing.TryGetValue(task.task_id, out entry)) Items.Insert(i, new TaskEntry(task));
-                else
-                {
-                    if (Items[i] != entry) Items.Move(Items.IndexOf(entry), i);
-                    entry.Update(task);
-                }
-            }
-            while (Items.Count > tasks.Length) Items.RemoveAt(Items.Count - 1);
-            if (!Items.Any(t => t.Id == Confirmation && t.CanCancel)) Confirmation = null;
+                if (!existing.TryGetValue(task.task_id, out entry)) return new TaskEntry(task);
+                entry.Update(task);
+                return entry;
+            }).ToArray();
             Current = true;
-            Summary = tasks.Length == 0 ? "尚無任務紀錄。" :
-                "近期 " + tasks.Length + " 筆　·　執行中 " + tasks.Count(t => t.status == "running") +
+            Summary = "搜尋範圍：近期 " + Total + " 筆（最多 100 筆）　·　執行中 " + tasks.Count(t => t.status == "running") +
                 "　·　排隊中 " + tasks.Count(t => t.status == "queued");
+            ApplyFilter();
+        }
+
+        internal void Filter(string text, TaskFilter status)
+        {
+            query = text.Trim();
+            filter = status;
+            ApplyFilter();
+        }
+
+        private void ApplyFilter()
+        {
+            var matches = recent.Where(item => item.Matches(query, filter)).ToArray();
+            if (Confirmation != null && !matches.Any(item => item.Id == Confirmation && item.CanCancel)) Dismiss();
+            // Keep matching containers, selection and keyboard focus intact.
+            if (Items.SequenceEqual(matches)) return;
+            var visible = new HashSet<TaskEntry>(matches);
+            for (int i = Items.Count - 1; i >= 0; i--)
+                if (!visible.Contains(Items[i])) Items.RemoveAt(i);
+            for (int i = 0; i < matches.Length; i++)
+            {
+                if (i < Items.Count && Items[i] == matches[i]) continue;
+                int from = Items.IndexOf(matches[i]);
+                if (from < 0) Items.Insert(i, matches[i]);
+                else Items.Move(from, i);
+            }
         }
 
         internal void Invalidate() { Current = false; Confirmation = null; }
@@ -162,7 +223,9 @@ namespace CodexAccountSwitcher
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         private readonly Func<CancellationToken, string, Task<string>> read;
         private readonly ListBox list;
-        private readonly TextBlock summary, notice;
+        private readonly TextBox search;
+        private readonly ComboBox status;
+        private readonly TextBlock summary, notice, matches, empty;
         private readonly Button cancel, keep, refresh;
         private readonly FrameworkElement details;
         private CancellationTokenSource request;
@@ -176,6 +239,18 @@ namespace CodexAccountSwitcher
             details = (FrameworkElement)window.FindName("TaskDetails");
             summary = (TextBlock)window.FindName("TaskSummary");
             notice = (TextBlock)window.FindName("TaskNotice");
+            matches = (TextBlock)window.FindName("TaskMatches");
+            empty = (TextBlock)window.FindName("TaskEmpty");
+            search = (TextBox)window.FindName("TaskSearch");
+            status = (ComboBox)window.FindName("TaskFilter");
+            status.ItemsSource = new[] { "全部狀態", "進行中（含排隊）", "已完成", "異常", "已取消" };
+            status.SelectedIndex = (int)TaskFilter.All;
+            search.TextChanged += delegate { Filter(); };
+            status.SelectionChanged += delegate { Filter(); };
+            ((Button)window.FindName("TaskSearchClear")).Click += delegate { search.Clear(); search.Focus(); };
+            window.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
+                if (Shortcut(e.Key, Keyboard.Modifiers)) e.Handled = true;
+            };
             cancel = (Button)window.FindName("CancelTask");
             keep = (Button)window.FindName("KeepTask");
             refresh = (Button)window.FindName("TaskRefresh");
@@ -198,6 +273,22 @@ namespace CodexAccountSwitcher
             refresh.IsEnabled = read != null;
             if (read == null) summary.Text = "示範模式未連線。";
             PresentSelection();
+        }
+
+        internal bool Shortcut(Key key, ModifierKeys modifiers)
+        {
+            if (!active) return false;
+            if (key == Key.F && modifiers == ModifierKeys.Control)
+            {
+                status.IsDropDownOpen = false;
+                search.Focus();
+                search.SelectAll();
+                return true;
+            }
+            if (key != Key.Escape || modifiers != ModifierKeys.None || status.IsDropDownOpen || search.Text.Length == 0)
+                return false;
+            search.Clear();
+            return true;
         }
 
         internal void SetActive(bool visible)
@@ -233,7 +324,7 @@ namespace CodexAccountSwitcher
                 if (current.IsCancellationRequested) return;
                 History.Invalidate();
                 notice.Text = (cancelId == null ? "無法更新任務。" : "無法確認取消結果。") +
-                    (History.Items.Count == 0 ? "" : "目前顯示上次紀錄。") + "稍後自動重試。";
+                    (History.Total == 0 ? "" : "目前顯示上次紀錄。") + "稍後自動重試。";
                 PresentSelection();
             }
             finally
@@ -252,9 +343,29 @@ namespace CodexAccountSwitcher
         internal void Bind(BridgeTask[] tasks)
         {
             History.Replace(tasks);
-            if (list.SelectedItem == null && History.Items.Count != 0) list.SelectedIndex = 0;
             summary.Text = History.Summary;
             notice.Text = "";
+            PresentResults();
+        }
+
+        private void Filter()
+        {
+            History.Filter(search.Text, (TaskFilter)status.SelectedIndex);
+            PresentResults(revealSelection: true);
+        }
+
+        private void PresentResults(bool revealSelection = false)
+        {
+            if (History.Summary == null) return;
+            if (list.SelectedItem == null && History.Items.Count != 0)
+            {
+                list.SelectedIndex = 0;
+                revealSelection = true;
+            }
+            if (revealSelection && list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem);
+            matches.Text = "符合 " + History.Items.Count + " 筆";
+            empty.Text = History.Total == 0 ? "尚無任務紀錄。" : History.Items.Count == 0 ?
+                "查無符合的任務，請清除搜尋或改選其他狀態。" : "";
             PresentSelection();
         }
 

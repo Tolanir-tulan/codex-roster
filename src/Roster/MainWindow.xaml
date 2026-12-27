@@ -548,18 +548,69 @@
       </Grid>
       <Grid x:Name="BridgeTaskPanel" Margin="24,18,24,14">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-        <DockPanel Margin="0,0,0,6">
-          <Button x:Name="TaskRefresh" DockPanel.Dock="Right" Content="重新整理" ToolTip="此區顯示時，每 5 秒更新一次"/>
+        <Grid Margin="0,0,0,10">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition/><ColumnDefinition Width="2*" MaxWidth="320"/>
+            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
           <TextBlock Text="任務監控" Style="{StaticResource Heading}"/>
-        </DockPanel>
+          <Border Grid.Column="1" Background="{x:Static roster:RosterTheme.Surface}" CornerRadius="6" BorderThickness="1" Padding="10,0,5,0">
+            <Border.Style><Style TargetType="Border">
+              <Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Outline}"/>
+              <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
+              </Style.Triggers>
+            </Style></Border.Style>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Path Data="M 12,7 A 5,5 0 1 1 2,7 A 5,5 0 1 1 12,7 M 11,11 L 16,16" StrokeThickness="1.6"
+                    Stroke="{x:Static roster:RosterTheme.Muted}" VerticalAlignment="Center" Margin="0,0,8,0" IsHitTestVisible="False"/>
+              <TextBox x:Name="TaskSearch" Grid.Column="1" VerticalContentAlignment="Center" Background="Transparent" BorderThickness="0"
+                       Foreground="{x:Static roster:RosterTheme.Ink}" AutomationProperties.Name="搜尋近期任務" AutomationProperties.AcceleratorKey="Ctrl+F"
+                       AutomationProperties.HelpText="輸入任務名稱、來源或任務 ID 的一部分，不分大小寫。按 Esc 清除搜尋。"
+                       ToolTip="搜尋近期最多 100 筆任務。按 Ctrl+F 搜尋，按 Esc 清除。"/>
+              <DockPanel Grid.Column="1" Grid.ColumnSpan="2" IsHitTestVisible="False" VerticalAlignment="Center"
+                         TextElement.FontSize="13" TextElement.Foreground="{x:Static roster:RosterTheme.Muted}">
+                <DockPanel.Style><Style TargetType="DockPanel">
+                  <Setter Property="Visibility" Value="Collapsed"/>
+                  <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=TaskSearch}" Value="">
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </DataTrigger></Style.Triggers>
+                </Style></DockPanel.Style>
+                <TextBlock DockPanel.Dock="Right" Text="Ctrl+F" Margin="6,0,5,0"/>
+                <TextBlock Text="名稱、來源或任務 ID" TextTrimming="CharacterEllipsis"/>
+              </DockPanel>
+              <Button x:Name="TaskSearchClear" Grid.Column="2" Width="26" Height="26" ToolTip="清除搜尋 (Esc)"
+                      AutomationProperties.Name="清除任務搜尋" AutomationProperties.AcceleratorKey="Esc">
+                <Button.Style><Style TargetType="Button" BasedOn="{StaticResource Link}">
+                  <Setter Property="Padding" Value="0"/>
+                  <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=TaskSearch}" Value="">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                  </DataTrigger></Style.Triggers>
+                </Style></Button.Style>
+                <Path Data="M 1,1 L 11,11 M 1,11 L 11,1" Stroke="{x:Static roster:RosterTheme.Primary}" StrokeThickness="1.6"/>
+              </Button>
+            </Grid>
+          </Border>
+          <ComboBox x:Name="TaskFilter" Grid.Column="2" Width="152" FontSize="13" Margin="8,0"
+                    AutomationProperties.Name="篩選任務狀態" AutomationProperties.HelpText="進行中包含排隊中的任務，異常包含失敗、逾時和中斷的任務。"
+                    ToolTip="進行中包含排隊中的任務，異常包含失敗、逾時和中斷的任務。"/>
+          <Button x:Name="TaskRefresh" Grid.Column="3" Content="重新整理" ToolTip="此區顯示時，每 5 秒更新一次"/>
+        </Grid>
         <StackPanel Grid.Row="1" Margin="0,0,0,16">
-          <TextBlock x:Name="TaskSummary" Style="{StaticResource Note}"/>
+          <DockPanel>
+            <TextBlock x:Name="TaskMatches" DockPanel.Dock="Right" Style="{StaticResource Note}" Foreground="{x:Static roster:RosterTheme.Primary}"
+                       FontWeight="SemiBold" Margin="10,0,0,0" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="TaskSummary" Style="{StaticResource Note}"/>
+          </DockPanel>
           <TextBlock x:Name="TaskNotice" Style="{StaticResource Note}" Foreground="{x:Static roster:RosterTheme.Warning}"/>
         </StackPanel>
         <Grid Grid.Row="2">
           <Grid.ColumnDefinitions><ColumnDefinition Width="43*"/><ColumnDefinition Width="57*"/></Grid.ColumnDefinitions>
           <ListBox x:Name="TaskList" AutomationProperties.Name="近期 Bridge 任務" Background="Transparent" BorderThickness="0" Padding="0"
-                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False" ItemContainerStyle="{StaticResource CardItem}">
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True" ItemContainerStyle="{StaticResource CardItem}"
+                   VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.VirtualizationMode="Recycling">
             <ListBox.ItemTemplate><DataTemplate>
               <StackPanel>
                 <DockPanel>
@@ -572,6 +623,7 @@
               </StackPanel>
             </DataTemplate></ListBox.ItemTemplate>
           </ListBox>
+          <TextBlock x:Name="TaskEmpty" Grid.ColumnSpan="2" Style="{StaticResource Note}" HorizontalAlignment="Center" FontSize="15"/>
           <Border Grid.Column="1" x:Name="TaskDetails" Style="{StaticResource Sheet}" Margin="14,0,0,0" Padding="18" VerticalAlignment="Top">
             <Grid>
               <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
