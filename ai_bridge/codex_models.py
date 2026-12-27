@@ -3,11 +3,12 @@ import asyncio
 import json
 import re
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
+from . import roles
 from .codex_quota import app_server_query
 from .profile_manager import config_root, load_agents
-from .providers import codex_probe_key, shared_probe
 from .storage import Store
 
 SECONDARY = "codex-secondary"
@@ -56,22 +57,74 @@ async def _inventory(call):
     raise ValueError
 
 
-async def inventory(agent):
-    from . import roles
+@dataclass(eq=False)
+class _InventoryRead:
+    source: tuple[str, str, bool]
+    identity: str | None
+    task: asyncio.Task
+    waiters: int = 0
 
+
+_inflight: dict[tuple[asyncio.AbstractEventLoop, Path], set[_InventoryRead]] = {}
+
+
+def _profile_identity(scope):
+    _, home = scope
+    identity = roles.profile_id(home)
+    # An observed logout or switch invalidates all reads for this home, even
+    # if the original account signs back in before the CLI responds.
+    for read in _inflight.get(scope, ()):
+        if read.identity != identity:
+            read.identity = None
+    return identity
+
+
+async def _shared_inventory(agent, scope, identity):
+    # Agent paths are resolved at load time. The app-server still checks the
+    # launch executable and live account. Model and effort are caller choices.
+    source = (agent.id, agent.executable, agent.auto_executable)
+    read = next((item for item in _inflight.get(scope, ())
+                 if item.source == source and item.identity == identity and not item.task.done()), None)
+    if read is None:
+        task = asyncio.create_task(app_server_query(agent, _inventory, timeout=12))
+        read = _InventoryRead(source, identity, task)
+        _inflight.setdefault(scope, set()).add(read)
+    read.waiters += 1
+    try:
+        models = await asyncio.shield(read.task)
+        if read.identity is None:
+            raise PermissionError
+        if read.waiters > 1:
+            # An inventory consumer must not be able to change a pending selection.
+            return [{**model, "efforts": model["efforts"].copy()} for model in models]
+        return models
+    finally:
+        read.waiters -= 1
+        if not read.waiters:
+            pending = _inflight[scope]
+            pending.remove(read)
+            if not pending:
+                del _inflight[scope]
+            if not read.task.done():
+                read.task.cancel()
+                await asyncio.gather(read.task, return_exceptions=True)
+            elif not read.task.cancelled():
+                read.task.exception()  # Failure can race the last waiter's cancellation.
+
+
+async def inventory(agent):
     if not agent or agent.provider != "codex" or not agent.enabled or not agent.profile_directory or not agent.executable:
         return [], "找不到可用的副 Codex CLI 或獨立設定檔。"
     try:
-        # Only the live account/model read is shared. Validate each request's
-        # chosen model and reasoning effort independently in resolve_selection.
-        identity = roles.profile_id(agent.profile_directory)
+        scope = (asyncio.get_running_loop(), agent.profile_directory)
+        identity = _profile_identity(scope)
         if identity:
-            key = codex_probe_key(agent, identity)
-            models = await shared_probe(key, app_server_query, agent, _inventory, timeout=12)
-            if roles.profile_id(agent.profile_directory) != identity:
-                return [], _UNAVAILABLE
+            models = await _shared_inventory(agent, scope, identity)
         else:
+            # Without stable account metadata, always perform a private read.
             models = await app_server_query(agent, _inventory, timeout=12)
+        if _profile_identity(scope) != identity:
+            return [], _UNAVAILABLE
     except TimeoutError:
         return [], "副 Codex 模型清單查詢逾時，請重新整理或選擇 Automatic。"
     except (OSError, ValueError, TypeError, asyncio.LimitOverrunError):
@@ -133,7 +186,7 @@ async def resolve_selection(agent, model=None, reasoning_effort=None):
 
 
 async def page(model=None, reasoning_effort=None, *, include_tasks=True):
-    from . import roles, routing
+    from . import routing
 
     agents = load_agents()
     settings = routing.read_settings()
