@@ -9,6 +9,69 @@ from .security import redact
 
 TERMINAL = {"completed", "failed", "cancelled", "timed_out", "interrupted"}
 
+_ROSTER_ORDER = "status='running' DESC, status='queued' DESC, created DESC, rowid"
+_SELECTION = ("task_name", "requested_model", "requested_reasoning_effort")
+_OUTCOME = ("actual_model", "actual_reasoning_effort", "actual_source", "error.kind", "error.field")
+
+
+def _roster_page(db, validate=False):
+    def extract(column, fields):
+        # One multi-path extraction per document. Older SQLite parses it again for json_valid.
+        paths = ", ".join(f"'$.{key}'" for key in fields)
+        if validate:
+            column = f"CASE WHEN json_valid({column}) THEN {column} END"
+        return f"json_extract({column}, {paths})"
+
+    # Rank only the covering by_state index. Fetch payloads for at most one page,
+    # then restore its order since IN does not preserve the subquery's order.
+    query = f"""
+        SELECT id AS task_id, agent AS agent_id, status, created AS created_at, started AS started_at,
+               ended AS ended_at, cancel AS cancel_requested,
+               CASE WHEN typeof(progress)='text' THEN progress ELSE '' END AS progress,
+               {extract("request", _SELECTION)} AS selection,
+               {extract("result", _OUTCOME)} AS outcome
+        FROM tasks WHERE rowid IN (SELECT rowid FROM tasks ORDER BY {_ROSTER_ORDER} LIMIT 100)
+        ORDER BY {_ROSTER_ORDER}"""
+    # SQLite's non-STRICT table can hold blobs in text columns or text in timestamps.
+    return [dict(row) for row in db.execute(query)
+            if all(isinstance(row[key], str) for key in ("task_id", "agent_id", "status"))
+            and all(row[key] is None or isinstance(row[key], (int, float))
+                    for key in ("created_at", "started_at", "ended_at"))]
+
+
+def _roster_json(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        return None
+
+
+def _roster_extract(document, *paths):
+    """Fallback for Python builds linked to SQLite without JSON support."""
+    data = _roster_json(document)
+    if not isinstance(data, dict):
+        return None
+    values = []
+    for path in paths:
+        value = data
+        for key in path[2:].split("."):
+            value = value.get(key) if isinstance(value, dict) else None
+        values.append(value if isinstance(value, str) else None)
+    return json.dumps(values)
+
+
+def _roster_rows(db):
+    try:
+        return _roster_page(db)
+    except sqlite3.OperationalError as exc:
+        if str(exc) == "malformed JSON":
+            # Keep the other half of a damaged record and all its neighbours.
+            return _roster_page(db, validate=True)
+        if str(exc) == "no such function: json_extract":
+            db.create_function("json_extract", -1, _roster_extract)
+            return _roster_page(db)
+        raise
+
 
 class Store:
     def __init__(self, root):
@@ -75,6 +138,22 @@ class Store:
         with self.db() as db:
             return [self.summary(r) for r in db.execute(query + " ORDER BY created DESC LIMIT ?", (*args, limit))]
 
+    def roster_history(self):
+        """Return only display metadata, without prompts, provider text or workspace details."""
+        with self.db() as db:
+            tasks = _roster_rows(db)
+        for task in tasks:
+            for column, fields in (("selection", _SELECTION), ("outcome", _OUTCOME)):
+                values = _roster_json(task.pop(column)) or [None] * len(fields)
+                for key, value in zip(fields, values):
+                    task[key.replace(".", "_")] = value if isinstance(value, str) else None
+            # JSON can contain an unpaired surrogate that the UTF-8 CLI cannot write.
+            task["task_name"] = (task["task_name"] or "").encode("utf-8", "replace").decode("utf-8")
+            task["cancel_requested"] = bool(task["cancel_requested"])
+            task["elapsed_seconds"] = round((task["ended_at"] or time.time()) -
+                                            (task["started_at"] or task["created_at"]), 3)
+        return tasks
+
     def pending(self):
         with self.db() as db:
             return list(db.execute("SELECT id,agent,request FROM tasks WHERE status='queued' ORDER BY created"))
@@ -104,11 +183,18 @@ class Store:
             db.execute("UPDATE tasks SET status='interrupted',ended=?,progress='Worker restarted',result=? "
                        "WHERE status='running'", (time.time(), json.dumps(error)))
 
-    def cancel(self, ident):
+    def request_cancel(self, ident):
+        """Use the same state transitions for Roster without loading a full summary."""
         with self.db() as db:
-            db.execute("UPDATE tasks SET cancel=1 WHERE id=? AND status IN ('running','queued')", (ident,))
+            active = db.execute("UPDATE tasks SET cancel=1 WHERE id=? AND status IN ('running','queued')",
+                                (ident,)).rowcount
             db.execute("UPDATE tasks SET status='cancelled',ended=?,progress='Cancelled before execution' "
                        "WHERE id=? AND status='queued'", (time.time(), ident))
+            if not active and not db.execute("SELECT 1 FROM tasks WHERE id=?", (ident,)).fetchone():
+                raise ValueError("Unknown task ID")
+
+    def cancel(self, ident):
+        self.request_cancel(ident)
         return self.summary(self.row(ident))
 
     def previous(self, agent, session):

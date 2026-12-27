@@ -37,28 +37,25 @@ def _progress(note):
     return _STEPS.get(note, "")
 
 
-def _task(store, row, providers):
-    data = store.summary(row)
-    status = row["status"]
-    error = data["error"] or {}
+def _task(data, providers):
+    status = data["status"]
     summary = ""
     if status == "failed":
-        summary = _ERRORS.get(error.get("kind"), "任務執行失敗，請檢查代理設定後重試。")
-        if error.get("field") == "working_directory":
+        summary = _ERRORS.get(data["error_kind"], "任務執行失敗，請檢查代理設定後重試。")
+        if data["error_field"] == "working_directory":
             summary = "無法存取工作目錄，請確認路徑與讀取權限。"
-        elif error.get("field") == "codex_executable":
+        elif data["error_field"] == "codex_executable":
             summary = "找不到 codex.exe 或無法驗證其安全性，已停止派送。"
     elif status in ("timed_out", "interrupted"):
         summary = _ERRORS[status]
-    # Project only known metadata. In particular, error.message can include CLI output.
     task = {key: data[key] for key in ("task_id", "agent_id", "created_at", "started_at", "elapsed_seconds")}
     title = " ".join(data["task_name"].split())
     if re.search(r"(?i)\b(?:prompt|token|secret|stdout|stderr)\s*[:=]", title):
         title = "已隱藏任務名稱"
-    task.update(task_name=title[:200], provider=providers.get(row["agent"]),
+    task.update(task_name=title[:200], provider=providers.get(data["agent_id"]),
                 status=status if status in TERMINAL or status in ("queued", "running") else "unknown",
-                ended_at=row["ended"], cancel_requested=bool(row["cancel"]), progress=_progress(row["progress"]),
-                error_summary=summary)
+                ended_at=data["ended_at"], cancel_requested=data["cancel_requested"],
+                progress=_progress(data["progress"]), error_summary=summary)
     for key in ("requested_model", "requested_reasoning_effort", "actual_model", "actual_reasoning_effort"):
         if _valid(data[key]):
             task[key] = data[key]
@@ -71,12 +68,9 @@ async def snapshot(manager, cancel=None):
     if cancel is not None:
         if not re.fullmatch(r"[0-9a-f]{32}", cancel):
             raise ValueError("Invalid task ID")
-        await manager.cancel_task(cancel)
+        manager.store.request_cancel(cancel)
     # History stores the agent ID. Read its configured provider without resolving CLI executables.
     with (manager.root / "agents.toml").open("rb") as stream:
         agents = tomllib.load(stream).get("agents", [])
     providers = {item["id"]: _PROVIDERS.get(item.get("provider")) for item in agents}
-    with manager.store.db() as db:
-        rows = db.execute("SELECT * FROM tasks ORDER BY status='running' DESC, status='queued' DESC, "
-                          "created DESC LIMIT 100")
-        return redact([_task(manager.store, row, providers) for row in rows])
+    return redact([_task(data, providers) for data in manager.store.roster_history()])
