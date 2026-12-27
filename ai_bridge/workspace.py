@@ -60,33 +60,34 @@ def prepare(project: Path, mode: str, agent_id: str, task_id: str, worktree_root
         raise ValueError("Project must be a directory")
     if mode == "read_only":
         return {"cwd": str(project), "project": str(project), "base_commit": None, "branch": None, "dirty_base": False, "mode": mode}
-    root = Path(_git(project, "rev-parse", "--show-toplevel").strip()).resolve()
+    info = _git(project, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}")
+    # The root may itself contain newlines or end in whitespace.
+    top, _, base = info.removesuffix("\n").rpartition("\n")
+    if not Path(top).is_absolute() or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+        raise RuntimeError("Invalid Git worktree root or HEAD")
+    root = Path(top).resolve()
     relative = project.relative_to(root)
+    # Check filters before status or checkout can run them.
     filters = _git(root, "config", "--local", "--includes", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$", check=False)
     if filters.strip():
         raise RuntimeError("Configured Git checkout filters are not supported")
-    base = _git(root, "rev-parse", "HEAD").strip()
     dirty = bool(_git(root, "status", "--porcelain=v1", "--untracked-files=normal").strip())
-    branch = _git(root, "branch", "--show-current").strip()
-    result = {"cwd": str(project), "project": str(root), "base_commit": base, "branch": branch, "dirty_base": dirty, "mode": mode}
-    if mode == "workspace_write":
-        # No configured checkout filters may execute during worktree creation.
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", agent_id) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", task_id):
-            raise ValueError("Invalid agent or task identifier")
-        worktree_root = Path(worktree_root).resolve()
-        if worktree_root.is_relative_to(root):
-            raise ValueError("Worktree root must be outside the project")
-        worktree_root.mkdir(parents=True, exist_ok=True)
-        path = worktree_root / (agent_id + "-" + task_id)
-        branch = "ai/" + agent_id + "/" + task_id
-        if path.exists():
-            raise FileExistsError(str(path))
-        _git(root, "worktree", "add", "-b", branch, "--", str(path), base)
-        cwd = (path / relative).resolve()
-        if not cwd.is_relative_to(path) or not cwd.is_dir():
-            raise ValueError(f"Subdirectory unavailable inside retained worktree {path}")
-        result.update({"cwd": str(cwd), "worktree": str(path), "branch": branch})
-    return result
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", agent_id) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", task_id):
+        raise ValueError("Invalid agent or task identifier")
+    worktree_root = Path(worktree_root).resolve()
+    if worktree_root.is_relative_to(root):
+        raise ValueError("Worktree root must be outside the project")
+    worktree_root.mkdir(parents=True, exist_ok=True)
+    path = worktree_root / (agent_id + "-" + task_id)
+    branch = "ai/" + agent_id + "/" + task_id
+    if path.exists():
+        raise FileExistsError(str(path))
+    _git(root, "worktree", "add", "-b", branch, "--", str(path), base)
+    cwd = (path / relative).resolve()
+    if not cwd.is_relative_to(path) or not cwd.is_dir():
+        raise ValueError(f"Subdirectory unavailable inside retained worktree {path}")
+    return {"cwd": str(cwd), "project": str(root), "base_commit": base, "branch": branch,
+            "dirty_base": dirty, "mode": mode, "worktree": str(path)}
 
 
 def review(workspace: dict) -> dict:
