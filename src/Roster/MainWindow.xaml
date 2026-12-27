@@ -32,7 +32,10 @@
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="FocusRing" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
-            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="FocusRing" Property="Opacity" Value=".75"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Track" Property="Opacity" Value=".75"/>
+              <Setter TargetName="State" Property="Foreground" Value="{x:Static roster:RosterTheme.Muted}"/>
+            </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value></Setter>
@@ -49,7 +52,7 @@
       </ControlTemplate></Setter.Value></Setter>
       <Style.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Canvas}"/></Trigger>
-        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Card}"/></Trigger>
         <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="{x:Static roster:RosterTheme.Line}"/></Trigger>
       </Style.Triggers>
     </Style>
@@ -72,7 +75,7 @@
       </Style.Triggers>
     </Style>
     <Style TargetType="Button">
-      <Setter Property="Background" Value="{x:Static roster:RosterTheme.Surface}"/>
+      <Setter Property="Background" Value="{x:Static roster:RosterTheme.Card}"/>
       <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
       <Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Outline}"/>
       <Setter Property="Padding" Value="14,8"/>
@@ -87,11 +90,19 @@
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/>
-              <Setter TargetName="Frame" Property="Opacity" Value=".85"/>
+              <Setter TargetName="Frame" Property="Opacity" Value=".9"/>
             </Trigger>
-            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="Opacity" Value=".68"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
-            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="Opacity" Value=".82"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Ink}"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".65"/></Trigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsEnabled" Value="False"/>
+                <Condition Property="Background" Value="{x:Static roster:RosterTheme.Primary}"/>
+              </MultiTrigger.Conditions>
+              <Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Ink}"/>
+              <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Ink}"/>
+            </MultiTrigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value></Setter>
@@ -115,7 +126,7 @@
       </Style.Triggers>
     </Style>
     <Style x:Key="Sheet" TargetType="Border">
-      <Setter Property="Background" Value="{x:Static roster:RosterTheme.Surface}"/>
+      <Setter Property="Background" Value="{x:Static roster:RosterTheme.Card}"/>
       <Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Line}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="CornerRadius" Value="9"/>
@@ -162,8 +173,11 @@
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
-            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/>
+              <Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Ink}"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value></Setter>
@@ -184,11 +198,11 @@
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Canvas}"/></Trigger>
             <Trigger Property="IsSelected" Value="True">
-              <Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/>
-              <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Primary}"/>
+              <Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Primary}"/>
+              <Setter Property="Foreground" Value="White"/>
               <Setter Property="FontWeight" Value="SemiBold"/>
             </Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Ink}"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value></Setter>
@@ -222,7 +236,7 @@
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="ComboBox">
           <Grid>
-            <Border x:Name="Frame" Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Outline}" CornerRadius="6">
+            <Border x:Name="Frame" Background="{x:Static roster:RosterTheme.Card}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Outline}" CornerRadius="6">
               <DockPanel Margin="10,6">
                 <Path DockPanel.Dock="Right" Data="M0,0 L5,5 L10,0" StrokeThickness="1.6" Stroke="{x:Static roster:RosterTheme.Primary}" VerticalAlignment="Center" Margin="10,0,0,0"/>
                 <TextBlock Text="{Binding SelectedItem, RelativeSource={RelativeSource TemplatedParent}}" TextWrapping="Wrap" VerticalAlignment="Center"/>
@@ -232,7 +246,7 @@
               <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate></ToggleButton.Template>
             </ToggleButton>
             <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" VerticalOffset="3" IsOpen="{TemplateBinding IsDropDownOpen}">
-              <Border Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Lavender}" CornerRadius="9" Padding="4"
+              <Border Background="{x:Static roster:RosterTheme.Card}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Lavender}" CornerRadius="9" Padding="4"
                       Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" CanContentScroll="False">
                   <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
@@ -244,7 +258,7 @@
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Lavender}"/></Trigger>
             <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
             <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="Frame" Property="Background" Value="{x:Static roster:RosterTheme.Mist}"/></Trigger>
-            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".65"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value></Setter>
@@ -314,7 +328,7 @@
         <StackPanel Grid.Row="2">
           <TextBlock x:Name="DesktopControlStatusText" Text="正在檢查桌面連線…" Style="{StaticResource Note}" FontSize="12" Margin="4,0,4,10"/>
           <Button x:Name="OpenAppButton" Content="開啟 Codex" FontWeight="SemiBold"/>
-          <Border Height="1" Background="{x:Static roster:RosterTheme.Line}" Margin="0,18,0,14"/>
+          <Border Height="1" Background="{x:Static roster:RosterTheme.Gold}" Margin="0,18,0,14"/>
           <TextBlock x:Name="RosterVersion" Style="{StaticResource Note}" FontSize="12" Margin="4,0"/>
         </StackPanel>
       </Grid>
@@ -331,7 +345,7 @@
               <TextBlock Text="{Binding DisplayLabel}" ToolTip="{Binding DisplayLabel}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13"/>
               <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding BarValue, Mode=OneWay}"
                            Visibility="{Binding Known, Converter={StaticResource VisibleWhenTrue}}" Height="6" VerticalAlignment="Center"
-                           Background="{x:Static roster:RosterTheme.Canvas}" Foreground="{Binding Color}">
+                           Background="{x:Static roster:RosterTheme.Line}" Foreground="{Binding Color}">
                 <ProgressBar.Template><ControlTemplate TargetType="ProgressBar">
                   <Grid>
                     <Border x:Name="PART_Track" CornerRadius="3" Background="{TemplateBinding Background}"/>
@@ -396,7 +410,7 @@
                 <ListBox.ItemTemplate><DataTemplate>
                   <StackPanel>
                     <DockPanel Margin="0,0,0,3">
-                      <Border Width="36" Height="36" CornerRadius="18" Background="{x:Static roster:RosterTheme.Mist}" Margin="0,0,12,0">
+                      <Border x:Name="InitialBadge" Width="36" Height="36" CornerRadius="18" Background="{x:Static roster:RosterTheme.Mist}" Margin="0,0,12,0">
                         <TextBlock Text="{Binding Initial}" FontSize="16" Foreground="{x:Static roster:RosterTheme.Primary}" FontWeight="SemiBold"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                       </Border>
@@ -419,6 +433,11 @@
                     <TextBlock Text="{Binding UsageNote}" Style="{StaticResource Note}" FontSize="12" Margin="0,5,0,0"/>
                     <ContentPresenter Content="{Binding SecondarySettings}"/>
                   </StackPanel>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}" Value="True">
+                      <Setter TargetName="InitialBadge" Property="Background" Value="{x:Static roster:RosterTheme.Card}"/>
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
                 </DataTemplate></ListBox.ItemTemplate>
               </ListBox>
               <StackPanel x:Name="EmptyState" VerticalAlignment="Center" Margin="12,22">
@@ -491,7 +510,7 @@
               <ControlTemplate TargetType="CheckBox">
                 <StackPanel Orientation="Horizontal" Background="Transparent">
                   <Border x:Name="Track" CornerRadius="10" Width="32" Height="18" Padding="2" Background="{x:Static roster:RosterTheme.Muted}">
-                    <Ellipse x:Name="Thumb" Width="14" Fill="{x:Static roster:RosterTheme.Surface}" HorizontalAlignment="Left"/>
+                    <Ellipse x:Name="Thumb" Width="14" Fill="{x:Static roster:RosterTheme.Card}" HorizontalAlignment="Left"/>
                   </Border>
                   <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center"/>
                 </StackPanel>
@@ -519,12 +538,12 @@
             <Setter Property="MinHeight" Value="34"/>
             <Setter Property="Template"><Setter.Value>
               <ControlTemplate TargetType="TextBox">
-                <Border x:Name="Frame" CornerRadius="8" Padding="9,6" Background="{x:Static roster:RosterTheme.Surface}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Outline}">
+                <Border x:Name="Frame" CornerRadius="8" Padding="9,6" Background="{x:Static roster:RosterTheme.Card}" BorderThickness="1" BorderBrush="{x:Static roster:RosterTheme.Outline}">
                   <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
                 </Border>
                 <ControlTemplate.Triggers>
                   <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Primary}"/></Trigger>
-                  <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
+                  <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".65"/></Trigger>
                 </ControlTemplate.Triggers>
               </ControlTemplate>
             </Setter.Value></Setter>
@@ -554,7 +573,7 @@
             <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <TextBlock Text="任務監控" Style="{StaticResource Heading}"/>
-          <Border Grid.Column="1" Background="{x:Static roster:RosterTheme.Surface}" CornerRadius="6" BorderThickness="1" Padding="10,0,5,0">
+          <Border Grid.Column="1" Background="{x:Static roster:RosterTheme.Card}" CornerRadius="6" BorderThickness="1" Padding="10,0,5,0">
             <Border.Style><Style TargetType="Border">
               <Setter Property="BorderBrush" Value="{x:Static roster:RosterTheme.Outline}"/>
               <Style.Triggers>
@@ -716,7 +735,7 @@
           </StackPanel>
           <ScrollViewer Style="{StaticResource PaneScroll}" MaxHeight="88" VerticalAlignment="Center">
             <StackPanel>
-              <TextBlock x:Name="StatusText" Text="選取帳號後即可切換。" Style="{StaticResource Note}" LineHeight="20"/>
+              <TextBlock x:Name="StatusText" Text="選取帳號後即可切換。" Style="{StaticResource Note}" Foreground="{x:Static roster:RosterTheme.Ink}" LineHeight="20"/>
               <TextBlock x:Name="AutoStatus" Style="{StaticResource Note}" LineHeight="20"/>
               <TextBlock x:Name="ContinuationStatusText" Visibility="Collapsed" Style="{StaticResource Note}" LineHeight="20"/>
             </StackPanel>

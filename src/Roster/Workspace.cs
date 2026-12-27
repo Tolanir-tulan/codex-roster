@@ -8,17 +8,19 @@ namespace CodexAccountSwitcher
 {
     public static class RosterTheme
     {
-        public static readonly Brush Primary = BrandBrush(0x6745CA);
-        public static readonly Brush Lavender = BrandBrush(0xAA93EA);
-        public static readonly Brush Mist = BrandBrush(0xF0EBFD);
-        public static readonly Brush Line = BrandBrush(0xDFE1E9);
-        public static readonly Brush Outline = BrandBrush(0xCFD2DE);
-        public static readonly Brush Canvas = BrandBrush(0xF6F7FA);
-        public static readonly Brush Surface = BrandBrush(0xFFFFFF);
-        public static readonly Brush Ink = BrandBrush(0x202235);
-        public static readonly Brush Muted = BrandBrush(0x62677B);
+        public static readonly Brush Primary = BrandBrush(0x5A4C8C);
+        public static readonly Brush Lavender = BrandBrush(0x8E7EC6);
+        public static readonly Brush Mist = BrandBrush(0xE8DEF5);
+        public static readonly Brush Gold = BrandBrush(0xB48257);
+        public static readonly Brush Line = BrandBrush(0xD9B996);
+        public static readonly Brush Outline = Line;
+        public static readonly Brush Canvas = BrandBrush(0xF9F2EA);
+        public static readonly Brush Surface = Mist;
+        public static readonly Brush Card = BrandBrush(0xFFFBF7);
+        public static readonly Brush Ink = BrandBrush(0x312644);
+        public static readonly Brush Muted = BrandBrush(0x5E536C);
         public static readonly Brush Success = BrandBrush(0x14715A);
-        public static readonly Brush Warning = BrandBrush(0xB03B37);
+        public static readonly Brush Warning = BrandBrush(0x79472F);
 
         private static Brush BrandBrush(int rgb)
         {

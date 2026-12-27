@@ -124,7 +124,7 @@ namespace CodexAccountSwitcher
 
         private static Border RoutingCard(UIElement content)
         {
-            return new Border { Child = content, Background = RosterTheme.Surface, BorderBrush = RosterTheme.Line,
+            return new Border { Child = content, Background = RosterTheme.Card, BorderBrush = RosterTheme.Line,
                 BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(18, 15, 18, 15), Margin = new Thickness(0, 0, 0, 10) };
         }

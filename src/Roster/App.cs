@@ -817,7 +817,7 @@ namespace CodexAccountSwitcher
                 controlSwitch.IsChecked = enabled;
                 stateTitle.Text = enabled ? "● 桌面控制已開啟" : "○ 桌面控制已關閉";
                 stateTitle.Foreground = enabled ? RosterTheme.Primary : RosterTheme.Muted;
-                stateBadge.Background = enabled ? RosterTheme.Mist : RosterTheme.Surface;
+                stateBadge.Background = enabled ? RosterTheme.Mist : RosterTheme.Card;
                 stateDetail.Text = enabled ? "開啟設定已保留 · " + desktopConnectionText : "關閉設定已保留；重新開啟切換器不會自動啟用。";
                 UpdateDesktopControlIndicator();
             };
@@ -1121,7 +1121,7 @@ namespace CodexAccountSwitcher
             var panel = new StackPanel { Margin = new Thickness(24) };
             panel.Children.Add(new TextBlock { Text = hint, Margin = new Thickness(0, 0, 0, 12), Foreground = RosterTheme.Muted });
             var input = new TextBox { Text = value, MaxLength = 60, FontSize = 16, Padding = new Thickness(8),
-                Background = RosterTheme.Surface, Foreground = RosterTheme.Ink, BorderBrush = RosterTheme.Outline };
+                Background = RosterTheme.Card, Foreground = RosterTheme.Ink, BorderBrush = RosterTheme.Outline };
             panel.Children.Add(input);
             var save = new Button { Content = "儲存", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 15, 0, 0), Padding = new Thickness(24, 7, 24, 7) };
             save.Click += delegate { dialog.DialogResult = true; }; panel.Children.Add(save); dialog.Content = panel;
