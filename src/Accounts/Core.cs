@@ -249,7 +249,9 @@ namespace CodexAccountSwitcher
         public bool AutoMonitorEnabled { get; set; }
         public bool AllowInterrupt { get; set; }
         public bool? AutoContinueDesktop { get; set; }
-        public VaultData() { Version = 1; Accounts = new List<Account>(); }
+        // Store opt-outs by physical account, independent of credentials, order and dispatch roles.
+        public List<string> MutedBudgetAccounts { get; set; }
+        public VaultData() { Version = 1; Accounts = new List<Account>(); MutedBudgetAccounts = new List<string>(); }
     }
 
     public sealed class Vault

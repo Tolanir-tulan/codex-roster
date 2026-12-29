@@ -33,13 +33,12 @@ namespace CodexAccountSwitcher
             AccountCard editor = null;
             foreach (var row in saved)
             {
-                row.SetRole(row.Account.PendingLogin ? "" : Label(row.Account.Id));
+                row.SetRole(Label(row.CodexId));
                 if (row.Role == "副 Codex") editor = row;
             }
             foreach (var card in others)
             {
-                bool eligible = card.Provider == "codex" && !card.Disabled && !card.SignedOut && !card.Uncertain;
-                card.SetRole(eligible ? Label(card.Identity) : "");
+                card.SetRole(Label(card.CodexId));
                 if (editor == null && card.Role == "副 Codex") editor = card;
             }
             return editor;
@@ -63,6 +62,16 @@ namespace CodexAccountSwitcher
             NotifyPropertyChanged("Role");
         }
 
+        internal abstract string CodexId { get; }
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool? NotificationsEnabled { get; private set; }
+        internal void SetNotifications(bool? enabled)
+        {
+            if (NotificationsEnabled == enabled) return;
+            NotificationsEnabled = enabled;
+            NotifyPropertyChanged("NotificationsEnabled");
+        }
+
         [System.Web.Script.Serialization.ScriptIgnore]
         public FrameworkElement SecondarySettings { get; private set; }
         internal void SetSecondarySettings(FrameworkElement settings)
@@ -76,6 +85,7 @@ namespace CodexAccountSwitcher
     {
         public static readonly TimeSpan UsageMaxAge = TimeSpan.FromMinutes(1);
         public Account Account { get; set; }
+        internal override string CodexId { get { return Account.PendingLogin ? null : Account.Id; } }
         public int Priority { get; set; }
         public string PriorityText { get { return "優先 " + Priority; } }
         public string Name { get { return Account.DisplayName; } }
@@ -241,6 +251,7 @@ namespace CodexAccountSwitcher
         private void PlaceSecondarySettings()
         {
             AccountCard card = roles.Apply(List.Items.Cast<AccountRow>().ToArray(), quotaCards);
+            SyncNotificationSwitches();
             // Release the old presenter before moving the same editor, including its unsaved selections.
             if (secondaryCard != card) DetachSecondarySettings();
             Element<ContentPresenter>("SecondaryFallbackContent").Content = card == null ? secondarySettings : null;

@@ -85,7 +85,16 @@ def _create_tables(db):
         account TEXT NOT NULL, day TEXT NOT NULL, remaining REAL, threshold INTEGER,
         days INTEGER, breached INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0,
         acknowledged INTEGER NOT NULL DEFAULT 0, override INTEGER NOT NULL DEFAULT 0,
+        warning_revision INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(account, day))""")
+    # A reset can replace today's warning while its acknowledgement is in flight.
+    # Serialize the one-time upgrade across concurrent Roster and worker reads.
+    column = "SELECT 1 FROM pragma_table_info('wake_day_budget') WHERE name='warning_revision'"
+    if not db.execute(column).fetchone():
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute(column).fetchone():
+            db.execute("ALTER TABLE wake_day_budget ADD COLUMN warning_revision INTEGER NOT NULL DEFAULT 0")
+        db.commit()
     db.execute("CREATE TABLE IF NOT EXISTS wake_budget_clock (id INTEGER PRIMARY KEY CHECK(id=1), day TEXT NOT NULL)")
     db.execute("""CREATE TABLE IF NOT EXISTS secondary_budget_limit (
         id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)))""")
@@ -179,6 +188,7 @@ def _result(db, account, role, day, row=None):
               "Days": row["days"] if row else None,
               "Paused": bool(enabled and role == "secondary" and row and row["paused"] and not row["override"]),
               "Override": bool(row and row["override"]),
+              "WarningRevision": row["warning_revision"] if row else 0,
               "Acknowledged": bool(row and row["acknowledged"]),
               "Warn": bool(enabled and row and row["breached"] and not row["acknowledged"])}
     if role == "secondary":
@@ -218,6 +228,13 @@ def set_weekly_reset(account_id, role, day, reset_at, now=None):
     return _plan(account_id, role, now, edit_day=day, reset_at=reset_at)
 
 
+def _clear_breach(db, account, day):
+    # Advance only when retiring a latched breach. Keep today's explicit override.
+    db.execute("""UPDATE wake_day_budget SET warning_revision=warning_revision+breached,
+               breached=0, paused=0, acknowledged=0, remaining=NULL, threshold=NULL, days=NULL
+               WHERE account=? AND day=?""", (account, day))
+
+
 def _plan(account_id, role, now, *, sample=None, edit_day=None, reset_at=None):
     account = _identity(account_id)
     unassigned = role == "unassigned" and edit_day is not None and account
@@ -246,10 +263,7 @@ def _plan(account_id, role, now, *, sample=None, edit_day=None, reset_at=None):
         changed = stamp != plan["manual"]
         if changed:
             db.execute("UPDATE weekly_plan SET manual=? WHERE account=?", (stamp, account))
-            # Re-evaluate a breach against the new deadline, retaining explicit
-            # permission to work today independently of the reset preference.
-            db.execute("""UPDATE wake_day_budget SET breached=0, paused=0, acknowledged=0,
-                       remaining=NULL, threshold=NULL, days=NULL WHERE account=? AND day=?""", (account, day))
+            _clear_breach(db, account, day)
 
         if unassigned:
             db.commit()
@@ -279,9 +293,8 @@ def _plan(account_id, role, now, *, sample=None, edit_day=None, reset_at=None):
         days = _reserve_days(current, effective, day, now is None) if eligible else None
         threshold = 12 * days if eligible else None
         breach = eligible and amount <= threshold
-        if five is True:
-            db.execute("""UPDATE wake_day_budget SET breached=0, paused=0, remaining=NULL,
-                threshold=NULL, days=NULL WHERE account=? AND day=?""", (account, day))
+        if five is True and not changed:
+            _clear_breach(db, account, day)
         if fresh or changed or (manual and breach and role == "secondary"):
             db.execute("""INSERT INTO wake_day_budget(account,day,remaining,threshold,days,breached,paused)
                 VALUES(?,?,?,?,?,?,?) ON CONFLICT(account,day) DO UPDATE SET
@@ -303,7 +316,7 @@ def _plan(account_id, role, now, *, sample=None, edit_day=None, reset_at=None):
         db.close()
 
 
-def _mark(account_id, day, now, field):
+def _mark(account_id, day, now, field, revision=None):
     account, current = _identity(account_id), _time(now)
     db = _db()
     try:
@@ -313,16 +326,22 @@ def _mark(account_id, day, now, field):
             db.commit()
             return False
         condition = " AND paused=1" if field == "override" else " AND breached=1"
+        params = (account, day)
+        if revision is not None:
+            condition += " AND warning_revision=?"
+            params += (revision,)
         changed = db.execute(f"UPDATE wake_day_budget SET {field}=1 WHERE account=? AND day=?" + condition,
-                             (account, day)).rowcount
+                             params).rowcount
         db.commit()
         return bool(changed)
     finally:
         db.close()
 
 
-def acknowledge(account_id, day, now=None):
-    return _mark(account_id, day, now, "acknowledged")
+def acknowledge(account_id, day, now=None, *, revision=None):
+    if revision is not None and (type(revision) is not int or not 0 <= revision < 2**63):
+        return False
+    return _mark(account_id, day, now, "acknowledged", revision)
 
 
 def allow_secondary(account_id, day, now=None):

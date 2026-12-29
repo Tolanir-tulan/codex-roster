@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_bridge import budget, cli
+from ai_bridge import budget, cli, routing
 
 ACCOUNT = hashlib.sha256(b"private@example.com").hexdigest().upper()
 OTHER = hashlib.sha256(b"another").hexdigest().upper()
@@ -150,6 +150,44 @@ class BudgetTests(unittest.TestCase):
         budget.wake(self.now + timedelta(days=1))
         self.assertFalse(budget.state(ACCOUNT, "secondary", self.now + timedelta(days=1))["Override"])
         self.assertFalse(budget.allow_secondary(ACCOUNT, self.day, self.now + timedelta(days=1)))
+
+    def test_ack_skips_executable_discovery_and_cannot_consume_a_replacement_warning(self):
+        row = self.observe(12)
+        request = {k: row[k] for k in ("Account", "Day", "Role", "WarningRevision")}
+        ids = {"primary": OTHER, "codex-secondary": ACCOUNT}
+        with patch.object(routing, "load_agents", return_value={}) as agents, \
+                patch.object(routing.roles, "signed_in", return_value=ids), \
+                patch.object(routing, "read_settings", return_value={}):
+            self.assertFalse(routing.budget_action("budget-ack", {**request, "Role": "primary"})["Ok"])
+            agents.assert_called_once_with(resolve_for=())
+            # A drifting API reset does not replace the latched breach.
+            self.assertEqual(self.observe(11, reset=self.now + timedelta(days=3))["WarningRevision"],
+                             request["WarningRevision"])
+            revised = budget.set_weekly_reset(ACCOUNT, "secondary", self.day, self.now + timedelta(days=4), self.now)
+            self.assertNotEqual(revised["WarningRevision"], request["WarningRevision"])
+            self.assertFalse(routing.budget_action("budget-ack", request)["Ok"])
+            self.assertTrue(budget.state(ACCOUNT, "secondary", self.now)["Warn"])
+            request["WarningRevision"] = revised["WarningRevision"]
+            self.assertTrue(routing.budget_action("budget-ack", request)["Ok"])
+            saved = self.observe(10)
+            self.assertTrue(saved["Paused"] and saved["Acknowledged"])
+            self.assertFalse(saved["Warn"] or saved["Override"])
+            self.observe(has_five_hour=True)
+            self.assertTrue(self.observe(10)["Warn"])
+            self.assertFalse(routing.budget_action("budget-ack", request)["Ok"])
+
+    def test_legacy_warning_upgrade_preserves_pause_and_accepts_old_clients(self):
+        self.observe(12)
+        db = sqlite3.connect(self.root / "budget.sqlite3")
+        try:
+            db.execute("ALTER TABLE wake_day_budget DROP COLUMN warning_revision")
+        finally:
+            db.close()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            rows = list(pool.map(lambda _: budget.state(ACCOUNT, "secondary", self.now), range(8)))
+        self.assertTrue(all(r["Paused"] and r["Warn"] and r["WarningRevision"] == 0 for r in rows))
+        self.assertTrue(budget.acknowledge(ACCOUNT, self.day, self.now))
+        self.assertFalse(self.observe(12)["Warn"])
 
     def test_one_shot_deadline_reprices_latched_pause_and_tracks_latest_report(self):
         self.assertTrue(self.observe(20)["Paused"])

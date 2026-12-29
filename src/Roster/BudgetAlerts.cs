@@ -38,6 +38,14 @@ namespace CodexAccountSwitcher
         public bool Override { get; set; }
         public bool Acknowledged { get; set; }
         public bool Warn { get; set; }
+        public long? WarningRevision { get; set; }
+        internal bool SameWarning(BudgetAccount other)
+        {
+            // The ledger latches one breach across API samples. Older Bridges
+            // only expose the effective reset to distinguish a revised plan.
+            return other != null && Account == other.Account && Day == other.Day && Role == other.Role &&
+                WarningRevision == other.WarningRevision && (WarningRevision.HasValue || EffectiveReset == other.EffectiveReset);
+        }
     }
     public sealed class BudgetResponse
     {
@@ -63,12 +71,19 @@ namespace CodexAccountSwitcher
         private readonly WakeActivity budgetWakeActivity = new WakeActivity();
         private Window budgetDialog;
         private BudgetAccount budgetDialogAccount;
+        private readonly List<BudgetAccount> dismissedWarnings = new List<BudgetAccount>();
+        private readonly VaultData demoNotificationSettings = new VaultData();
+        private List<string> MutedBudgetAccounts
+        {
+            get { return demo ? demoNotificationSettings.MutedBudgetAccounts : vault == null ? null : vault.Data.MutedBudgetAccounts; }
+        }
         internal Func<string, string, CancellationToken, Task<string>> BudgetRequest { get; set; }
         private const string LimitOffStatus = "副 Codex 用量限制已關閉。";
 
         private void InitializeBudgetAlerts()
         {
             if (!demo) BudgetRequest = BridgeQuotaReader.RoutingAsync;
+            Element<Grid>("AccountsPage").AddHandler(CheckBox.ClickEvent, new RoutedEventHandler(OnNotificationClick));
             Click("BudgetPlan", delegate {
                 var panel = Element<StackPanel>("BudgetPanel");
                 bool show = panel.Visibility != Visibility.Visible;
@@ -92,9 +107,40 @@ namespace CodexAccountSwitcher
                 resetExpiry.Stop();
                 budgetTimer.Stop();
                 budgetLifetime.Cancel();
-                if (budgetDialog != null) budgetDialog.Close();
+                CloseBudgetDialog();
             };
             if (demo) Element<TextBlock>("BudgetStatus").Text = "預算狀態僅在實際使用時顯示。";
+        }
+
+        private void SyncNotificationSwitches()
+        {
+            var muted = MutedBudgetAccounts;
+            foreach (var card in List.Items.Cast<AccountCard>().Concat(quotaCards))
+                card.SetNotifications(muted == null || String.IsNullOrEmpty(card.CodexId) ? (bool?)null : !muted.Contains(card.CodexId));
+        }
+
+        private void OnNotificationClick(object sender, RoutedEventArgs args)
+        {
+            var box = args.OriginalSource as CheckBox;
+            if (box == null || box.Name != "BudgetNotifications") return;
+            var card = box.DataContext as AccountCard;
+            var muted = MutedBudgetAccounts;
+            if (card == null || String.IsNullOrEmpty(card.CodexId) || muted == null) return;
+            try
+            {
+                if (box.IsChecked == true) muted.Remove(card.CodexId);
+                else if (!muted.Contains(card.CodexId)) muted.Add(card.CodexId);
+                if (!demo) vault.Save();
+            }
+            catch (Exception)
+            {
+                // Vault.Save restores the last committed data on a write failure.
+                box.GetBindingExpression(CheckBox.IsCheckedProperty).UpdateTarget();
+                Status("無法儲存提示通知設定，請稍後再試。");
+                return;
+            }
+            SyncNotificationSwitches();
+            PresentBudgetWarning();
         }
 
         // Daily warnings, unlike section-specific polling, must continue even
@@ -212,10 +258,34 @@ namespace CodexAccountSwitcher
             Element<TextBlock>("BudgetStatus").Text = disabled ? LimitOffStatus : secondary == null ? "尚無副帳號預算狀態。" :
                 BudgetName(secondary) + (secondary.Override ? "：今天已允許使用。" : secondary.Paused ? "：已達每日預算門檻，暫停使用。" : "：目前未因每日預算暫停。");
             Element<Button>("BudgetAllow").Visibility = secondary != null && secondary.SecondaryPaused ? Visibility.Visible : Visibility.Collapsed;
-            if (budgetDialog != null && (budgetDialogAccount.Day != budgetActiveDay || !budgetAccounts.Any(a => a.Account == budgetDialogAccount.Account && a.Role == budgetDialogAccount.Role && a.EffectiveReset == budgetDialogAccount.EffectiveReset && a.Day == budgetDialogAccount.Day && a.NeedsWarning))) budgetDialog.Close();
+            PresentBudgetWarning();
+        }
+
+        private bool ShouldShowWarning(BudgetAccount account)
+        {
+            var muted = MutedBudgetAccounts;
+            return account.Day == budgetActiveDay && account.NeedsWarning &&
+                (muted == null || !muted.Contains(account.Account)) && !dismissedWarnings.Any(account.SameWarning);
+        }
+
+        private void CloseBudgetDialog()
+        {
+            // Invalidated by refresh, settings or shutdown. This is not a user acknowledgement.
+            var dialog = budgetDialog;
+            budgetDialog = null;
+            budgetDialogAccount = null;
+            if (dialog != null) dialog.Close();
+        }
+
+        private void PresentBudgetWarning()
+        {
+            if (budgetLifetime.IsCancellationRequested) return;
+            dismissedWarnings.RemoveAll(a => a.Day != budgetActiveDay);
+            if (budgetDialog != null && !budgetAccounts.Any(a => a.SameWarning(budgetDialogAccount) && ShouldShowWarning(a)))
+                CloseBudgetDialog();
             if (budgetDialog == null)
             {
-                var warning = budgetAccounts.FirstOrDefault(a => a.NeedsWarning);
+                var warning = budgetAccounts.FirstOrDefault(ShouldShowWarning);
                 if (warning != null) ShowBudgetWarning(warning);
             }
         }
@@ -498,27 +568,48 @@ namespace CodexAccountSwitcher
             panel.Children.Add(new TextBlock { Text = BudgetName(account) + "觸及門檻時剩餘 " + remaining + "，已達每日預算提醒門檻。", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 15) });
             string rule = String.Format("距每週重設還有 {0} 天，門檻為 12% × {0} = {1}%。", account.Days, account.Threshold);
             rule += account.Role == "primary" ? "主帳號可繼續使用。" : account.Override ? "今天已手動允許副帳號。" : "副帳號今日暫停，需要時可在「帳號與額度」開啟。";
-            var detail = new TextBlock { Text = rule, TextWrapping = TextWrapping.Wrap, Foreground = RosterTheme.Muted }; panel.Children.Add(detail);
-            var confirm = new Button { Content = "我知道了", HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+            panel.Children.Add(new TextBlock { Text = rule, TextWrapping = TextWrapping.Wrap, Foreground = RosterTheme.Muted });
+            var confirm = new Button { Content = "我知道了", IsDefault = true, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
             panel.Children.Add(confirm);
             dialog.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             budgetDialog = dialog; budgetDialogAccount = account;
-            dialog.Closed += delegate { if (budgetDialog == dialog) { budgetDialog = null; budgetDialogAccount = null; } };
-            confirm.Click += async delegate
+            confirm.Click += delegate { if (budgetDialog == dialog) dialog.Close(); };
+            // Both the button and X dismiss immediately. Closing an owner skips
+            // Closing on its owned windows, so it must not acknowledge a warning.
+            bool dismissed = false;
+            dialog.Closing += delegate
             {
-                if (account.Day != budgetActiveDay || budgetLifetime.IsCancellationRequested) { dialog.Close(); return; }
-                confirm.IsEnabled = false;
-                try
-                {
-                    var raw = await BridgeQuotaReader.RoutingAsync("budget-ack", Json.Encode(new { account.Account, account.Day }), budgetLifetime.Token);
-                    var result = String.IsNullOrEmpty(raw) ? null : Json.Decode<BudgetActionResponse>(raw);
-                    if (result != null && result.Ok) { account.Acknowledged = true; dialog.Close(); await RefreshBudget(); }
-                    else { detail.Text = "無法儲存確認，請稍後再試。"; confirm.IsEnabled = true; }
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception) { detail.Text = "無法儲存確認，請稍後再試。"; confirm.IsEnabled = true; }
+                if (budgetDialog != dialog) return;
+                budgetDialog = null;
+                budgetDialogAccount = null;
+                if (budgetLifetime.IsCancellationRequested || !ShouldShowWarning(account)) return;
+                // A poll can replace every row before, during or after the write.
+                // Suppress the breach by identity before yielding to the dispatcher.
+                dismissed = true;
+                dismissedWarnings.Add(account);
+                Window.Dispatcher.BeginInvoke(new Action(PresentBudgetWarning));
+            };
+            dialog.Closed += async delegate
+            {
+                if (budgetDialog == dialog) { budgetDialog = null; budgetDialogAccount = null; }
+                if (dismissed && !budgetLifetime.IsCancellationRequested) await AcknowledgeBudgetWarning(account);
             };
             dialog.Show();
+        }
+
+        private async Task AcknowledgeBudgetWarning(BudgetAccount account)
+        {
+            if (BudgetRequest == null) return;
+            try
+            {
+                string input = Json.Encode(new { account.Account, account.Day, account.Role, account.WarningRevision });
+                var raw = await BudgetRequest("budget-ack", input, budgetLifetime.Token);
+                var result = String.IsNullOrEmpty(raw) ? null : Json.Decode<BudgetActionResponse>(raw);
+                if (result != null && result.Ok) return;
+            }
+            catch (Exception) { /* The local dismissal survives a failed write. */ }
+            if (!budgetLifetime.IsCancellationRequested && budgetAccounts.Any(a => a.SameWarning(account) && a.NeedsWarning))
+                Status("已關閉每日預算提醒。無法儲存確認，重新啟動後可能再次顯示。");
         }
         private async Task AllowBudget()
         {

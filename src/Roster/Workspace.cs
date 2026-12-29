@@ -20,6 +20,7 @@ namespace CodexAccountSwitcher
         public static readonly Brush Ink = BrandBrush(0x312644);
         public static readonly Brush Muted = BrandBrush(0x5E536C);
         public static readonly Brush Success = BrandBrush(0x14715A);
+        public static readonly Brush SwitchOff = BrandBrush(0x6B7077);
         public static readonly Brush Warning = BrandBrush(0x79472F);
 
         private static Brush BrandBrush(int rgb)

@@ -66,6 +66,7 @@ namespace CodexAccountSwitcher
         public bool Disabled { get; set; }
         public bool SignedOut { get; set; }
         public bool Uncertain { get; set; }
+        internal override string CodexId { get { return Provider == "codex" && !Disabled && !SignedOut && !Uncertain ? Identity : null; } }
         public bool CanLogin { get; set; }
         public bool CanAdd { get; set; }
         public bool HasAction { get { return !Disabled && (CanLogin || CanAdd) && (Provider == "claude" || Provider == "antigravity"); } }
@@ -140,7 +141,7 @@ namespace CodexAccountSwitcher
                 add("每週", "weekly", usage.Weekly);
                 note = usage.HasMalformedData ? "部分額度資料異常" : lines.Count == 0 ? "未提供用量上限" : "";
             }
-            return new QuotaCard { Name = account.DisplayName, Source = "Codex · " + account.Plan.ToUpperInvariant() + " · " + status,
+            return new QuotaCard { Provider = "codex", Identity = account.Id, Name = account.DisplayName, Source = "Codex · " + account.Plan.ToUpperInvariant() + " · " + status,
                 Note = note, Lines = lines.ToArray() };
         }
     }

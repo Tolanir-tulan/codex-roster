@@ -273,7 +273,9 @@ def budget_action(command, request):
             return {"Ok": False, "Error": "無法讀寫副 Codex 用量限制，請稍後再試。"}
         return {"Ok": True, "Enabled": enabled, "Error": ""}
     ident, day = request.get("Account"), request.get("Day")
-    ids = roles.signed_in(load_agents())
+    # Local ledger edits only need identities. Executable discovery (including
+    # signature checks) can outlast the desktop's acknowledgement timeout.
+    ids = roles.signed_in(load_agents(resolve_for=()))
     mapped = roles.bindings(read_settings(), ids)
     primary, secondary = ids.get(mapped["primary"]), ids.get(mapped["codex-secondary"])
     if command == "budget-reset":
@@ -288,7 +290,9 @@ def budget_action(command, request):
     if command == "budget-allow":
         ok = bool(ident and ident == secondary and ident != primary and budget.allow_secondary(ident, day))
     elif command == "budget-ack":
-        ok = bool(ident and ident in (primary, secondary) and budget.acknowledge(ident, day))
+        role = "primary" if ident == primary else "secondary"
+        ok = bool(ident and ident in (primary, secondary) and request.get("Role", role) == role
+                  and budget.acknowledge(ident, day, revision=request.get("WarningRevision")))
     else:
         ok = False
     return {"Ok": ok, "Error": "" if ok else "日期或角色已變更，請重新整理。"}

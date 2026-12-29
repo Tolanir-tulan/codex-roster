@@ -55,10 +55,32 @@ namespace CodexAccountSwitcher
             var track = (Border)box.Template.FindName("Track", box);
             var thumb = (System.Windows.Shapes.Ellipse)box.Template.FindName("Thumb", box);
             Check(box.IsChecked == enabled && state.Text == (enabled ? "已開啟" : "已關閉"));
-            Check(track.Background == (enabled ? RosterTheme.Primary : RosterTheme.Surface));
-            Check(thumb.Fill != track.Background && thumb.ActualWidth == thumb.ActualHeight && thumb.ActualWidth > 0);
+            Check(track.Background == (enabled ? RosterTheme.Success : RosterTheme.SwitchOff));
+            Check(((SolidColorBrush)thumb.Fill).Color == Colors.White && thumb.ActualWidth == thumb.ActualHeight && thumb.ActualWidth > 0);
+            Check(box.Focusable && box.IsTabStop && state.ActualWidth > 0 && state.ActualWidth >= state.DesiredSize.Width - state.Margin.Left);
             double center = thumb.TranslatePoint(new Point(thumb.ActualWidth / 2, 0), track).X;
             Check(enabled ? center > track.ActualWidth / 2 : center < track.ActualWidth / 2);
+        }
+        private static MainView BudgetView()
+        {
+            var view = new MainView(true);
+            view.Window.Width = view.Window.MinWidth;
+            view.Window.Height = view.Window.MinHeight;
+            view.Window.ShowActivated = view.Window.ShowInTaskbar = false;
+            view.Window.Opacity = 0;
+            view.Window.Show();
+            return view;
+        }
+        private static Task PollBudget(MainView view)
+        {
+            return (Task)typeof(MainView).GetMethod("RefreshBudget", PrivateInstance).Invoke(view, new object[] { "budget-status" });
+        }
+        private static CheckBox NotificationSwitch(MainView view, AccountCard card)
+        {
+            view.Window.UpdateLayout();
+            var list = (ItemsControl)view.Window.FindName(card is AccountRow ? "AccountList" : "QuotaCards");
+            var container = (FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(card);
+            return Descendants<CheckBox>(container).Single(b => b.Name == "BudgetNotifications" && b.IsVisible);
         }
         private static void CheckSettingsHost(MainView view, AccountCard expected)
         {
@@ -986,6 +1008,153 @@ namespace CodexAccountSwitcher
                     view.Workspace.Select(Section.Accounts);
                     view.Window.UpdateLayout();
                     Check(scroll.VerticalOffset == previous && (string)effort.SelectedValue == "low" && list.SelectedItem == selected);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Budget acknowledgement closes before Bridge replies and rejects duplicate clicks and stale refreshes", delegate
+            {
+                var view = BudgetView();
+                try
+                {
+                    var accounts = Field<BudgetAccount[]>(view, "budgetAccounts");
+                    var first = accounts[0];
+                    first.Day = "today"; first.Warn = true; first.WarningRevision = 0;
+                    first.Remaining = 71; first.Days = 7; first.Threshold = 84;
+                    Func<string> snapshot = () => Json.Encode(new { Day = first.Day, Accounts = accounts });
+                    var pending = new TaskCompletionSource<string>();
+                    var stale = new TaskCompletionSource<string>();
+                    var writes = new List<string>();
+                    bool delay = false;
+                    view.BudgetRequest = (command, input, token) => {
+                        if (command == "budget-status") return delay ? stale.Task : Task.FromResult(snapshot());
+                        writes.Add(command + " " + input);
+                        return pending.Task;
+                    };
+                    PollBudget(view).GetAwaiter().GetResult();
+                    var dialog = view.Window.OwnedWindows.Cast<Window>().Single();
+                    dialog.UpdateLayout();
+                    Check(dialog.Title == "每日預算提醒" && Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("84%") && t.Text.Contains("主帳號可繼續使用")));
+                    var confirm = Buttons(dialog).Single(b => (string)b.Content == "我知道了");
+                    first.EffectiveReset = "2027-01-05T00:00:01Z";
+                    PollBudget(view).GetAwaiter().GetResult();
+                    Check(dialog.IsVisible && view.Window.OwnedWindows.Count == 1);
+                    delay = true;
+                    var refresh = PollBudget(view);
+                    Check(!refresh.IsCompleted);
+                    confirm.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    Check(!dialog.IsVisible && view.Window.OwnedWindows.Count == 0 && !pending.Task.IsCompleted);
+                    confirm.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    Check(writes.Single() == "budget-ack " + Json.Encode(new { first.Account, first.Day, first.Role, first.WarningRevision }));
+                    delay = false;
+                    stale.SetResult(snapshot());
+                    view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(refresh.IsCompleted && view.Window.OwnedWindows.Count == 0);
+                    first.WarningRevision++;
+                    PollBudget(view).GetAwaiter().GetResult();
+                    var replacement = view.Window.OwnedWindows.Cast<Window>().Single();
+                    pending.SetResult("{\"Ok\":true}");
+                    view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(replacement.IsVisible && writes.Count == 1);
+                    replacement.Close(); // Title bar X
+                    PollBudget(view).GetAwaiter().GetResult();
+                    Check(writes.Count == 2 && view.Window.OwnedWindows.Count == 0);
+                    first.Day = "tomorrow";
+                    PollBudget(view).GetAwaiter().GetResult();
+                    Check(view.Window.OwnedWindows.Count == 1);
+                    view.Window.Close();
+                    Check(writes.Count == 2);
+                }
+                finally { if (view.Window.IsVisible) view.Window.Close(); }
+            });
+            test("Budget acknowledgement failure remains dismissed and allows other accounts and revised legacy warnings", delegate
+            {
+                var view = BudgetView();
+                try
+                {
+                    var accounts = Field<BudgetAccount[]>(view, "budgetAccounts");
+                    foreach (var account in accounts) { account.Day = "today"; account.Warn = true; }
+                    var writes = new List<string>();
+                    view.BudgetRequest = (command, input, token) => {
+                        if (command == "budget-status") return Task.FromResult(Json.Encode(new { Day = "today", Accounts = accounts }));
+                        writes.Add(Json.Str(Json.Object(input), "Account"));
+                        if (writes.Count == 1) throw new InvalidOperationException();
+                        return Task.FromResult<string>(null);
+                    };
+                    PollBudget(view).GetAwaiter().GetResult();
+                    var dialog = view.Window.OwnedWindows.Cast<Window>().Single();
+                    dialog.UpdateLayout();
+                    var confirm = Buttons(dialog).Single(b => (string)b.Content == "我知道了");
+                    // Re-enter during Closing, before Closed can start the failed write.
+                    dialog.Closing += delegate { PollBudget(view).GetAwaiter().GetResult(); };
+                    typeof(Button).GetMethod("OnClick", PrivateInstance).Invoke(confirm, null);
+                    view.Window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                    Check(!dialog.IsVisible && Field<BudgetAccount>(view, "budgetDialogAccount").Account == accounts[1].Account);
+                    view.Window.OwnedWindows.Cast<Window>().Single().Close();
+                    PollBudget(view).GetAwaiter().GetResult();
+                    Check(writes.SequenceEqual(accounts.Select(a => a.Account)) && view.Window.OwnedWindows.Count == 0);
+                    accounts[0].EffectiveReset = "2027-01-05T08:00:00Z";
+                    PollBudget(view).GetAwaiter().GetResult();
+                    Check(view.Window.OwnedWindows.Count == 1);
+                    accounts[0].Warn = false;
+                    PollBudget(view).GetAwaiter().GetResult();
+                    Check(view.Window.OwnedWindows.Count == 0 && writes.Count == 2);
+                }
+                finally { view.Window.Close(); }
+            });
+            test("Budget notification switches follow Codex identities without changing limits, usage or selection", delegate
+            {
+                Check(Json.Decode<VaultData>("{\"Version\":1,\"Accounts\":[]}").MutedBudgetAccounts.Count == 0);
+                var view = BudgetView();
+                try
+                {
+                    var list = (ListBox)view.Window.FindName("AccountList");
+                    var first = (AccountRow)list.Items[0];
+                    var second = (AccountRow)list.Items[1];
+                    var usage = first.Usage;
+                    var selection = list.SelectedItem;
+                    var box = NotificationSwitch(view, first);
+                    Check((string)box.Content == "提示通知" && System.Windows.Automation.AutomationProperties.GetHelpText(box).Contains("每日預算"));
+                    CheckLimitSwitch(box, true);
+                    Check(Descendants<CheckBox>(view.Window).Count(b => b.IsVisible && b.Name == "BudgetNotifications") == 2);
+                    Check(((ScrollViewer)view.Window.FindName("AccountsScroll")).ScrollableWidth == 0);
+                    var accounts = Field<BudgetAccount[]>(view, "budgetAccounts");
+                    foreach (var account in accounts) { account.Day = "today"; account.Warn = true; }
+                    accounts[1].Paused = true;
+                    int writes = 0;
+                    view.BudgetRequest = (command, input, token) => {
+                        if (command != "budget-status") writes++;
+                        return Task.FromResult(Json.Encode(new { Day = "today", Accounts = accounts }));
+                    };
+                    PollBudget(view).GetAwaiter().GetResult();
+                    var dialog = view.Window.OwnedWindows.Cast<Window>().Single();
+                    foreach (var keyEvent in new[] { Keyboard.KeyDownEvent, Keyboard.KeyUpEvent })
+                        box.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(box), 0, Key.Space) { RoutedEvent = keyEvent });
+                    CheckLimitSwitch(box, false);
+                    CheckLimitSwitch(NotificationSwitch(view, second), true);
+                    Check(!dialog.IsVisible && Field<BudgetAccount>(view, "budgetDialogAccount").Account == second.Account.Id);
+                    var saved = Json.Decode<VaultData>(Json.Encode(Field<VaultData>(view, "demoNotificationSettings")));
+                    Check(saved.MutedBudgetAccounts.Single() == first.Account.Id);
+                    Toggle(NotificationSwitch(view, second));
+                    PollBudget(view).GetAwaiter().GetResult();
+                    Check(writes == 0 && view.Window.OwnedWindows.Count == 0 && list.SelectedItem == selection && first.Usage == usage);
+                    Check(Field<CheckBox>(view, "budgetLimit").IsChecked == true && Button(view, "BudgetAllow").IsVisible);
+                    Check(Field<BudgetAccount[]>(view, "budgetAccounts")[1].SecondaryPaused);
+                    Toggle(NotificationSwitch(view, second));
+                    Check(view.Window.OwnedWindows.Count == 1 && writes == 0);
+                    var rotated = Account.Parse(SelfTests.Auth("personal", "workspace-personal", "new@example.com", "plus", "rotated"));
+                    view.RebuildRows(new[] { second.Account, rotated }, second.Account.Id);
+                    CheckLimitSwitch(NotificationSwitch(view, (AccountRow)list.Items[1]), false);
+                    view.RebuildRows(new[] { second.Account }, second.Account.Id);
+                    var extra = new QuotaCard { Provider = "codex", Identity = new string('B', 64), Lines = new QuotaLine[0] };
+                    var alias = new QuotaCard { Provider = "codex", Identity = extra.Identity, Lines = new QuotaLine[0] };
+                    view.UpdateQuotaPage(true, token => Task.FromResult(new[] { extra, alias })).GetAwaiter().GetResult();
+                    var other = ((ItemsControl)view.Window.FindName("QuotaCards")).Items.Cast<QuotaCard>().Single(c => c.Identity == rotated.Id);
+                    CheckLimitSwitch(NotificationSwitch(view, other), false);
+                    Toggle(NotificationSwitch(view, other));
+                    Check(Field<VaultData>(view, "demoNotificationSettings").MutedBudgetAccounts.Count == 0);
+                    Toggle(NotificationSwitch(view, extra));
+                    CheckLimitSwitch(NotificationSwitch(view, alias), false);
+                    CheckLimitSwitch(NotificationSwitch(view, other), true);
                 }
                 finally { view.Window.Close(); }
             });
