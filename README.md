@@ -10,7 +10,7 @@
 
 ## 從原始碼啟動
 
-取得原始碼後雙擊「Codex帳號切換器.cmd」即可自動建置，單用桌面帳號切換無需 Python。也可執行 `powershell -ExecutionPolicy Bypass -File .\build.ps1`，再開啟 `release\v1.7.2\CodexRoster.exe`。發行維護請見[更新契約](docs/roster-update.md)。
+取得原始碼後雙擊「Codex帳號切換器.cmd」即可自動建置，單用桌面帳號切換無需 Python。也可執行 `powershell -ExecutionPolicy Bypass -File .\build.ps1`，再開啟 `release\v2.0.0\CodexRoster.exe`。發行維護請見[更新契約](docs/roster-update.md)。
 
 ## 選用的本機 AI 委派
 
@@ -28,6 +28,11 @@
 | 桌面控制 | `Ctrl+4` | 分別調整連線設定，檢查工作狀態與程序識別碼（PID）。可在這裡設定「自動切換帳號」、「自動續跑」與 VS Code 整合，或開啟「進階選項」。 |
 
 在「帳號與額度」的副帳號卡上，請先看用量限制說明。**切換用量限制開關會立即儲存**。副 Codex 的文字模型與推理強度則先保留為草稿，須檢視後再儲存。
+
+## v2.0.0
+
+- 在「帳號與額度」的 Codex 帳號卡上，可用「提示通知」分別開關各帳號的每日預算提醒。關閉提醒不影響額度、用量限制或自動切換。
+- 按「我知道了」或右上角的「×」會立即關閉每日預算提醒。同一則提醒不會在更新額度時再次彈出。
 
 ## v1.7.2
 
@@ -165,7 +170,7 @@
 
 ```powershell
 $zip = Join-Path (Get-Location) 'codex-history-restore.zip'
-$result = Start-Process .\release\v1.7.2\CodexRoster.exe -ArgumentList '--export-history', 'latest', ('"' + $zip + '"') -WindowStyle Hidden -Wait -PassThru
+$result = Start-Process .\release\v2.0.0\CodexRoster.exe -ArgumentList '--export-history', 'latest', ('"' + $zip + '"') -WindowStyle Hidden -Wait -PassThru
 $result.ExitCode
 ```
 
@@ -451,7 +456,7 @@ v1.3.1 期間的桌面研究原型曾使用真正 App 通過「閒置查詢 → 
 
 此整合可選用，限本機 Windows 原生 Codex 後端；不支援 Remote / WSL 視窗。安裝擴充套件本身不會啟用控制。
 
-1. 在 Roster 展開「進階選項」，選「VS Code 整合…」中的「開啟整合安裝檔位置」，或找到 `release\v1.7.2\codex-account-switcher-vscode.vsix`。
+1. 在 Roster 展開「進階選項」，選「VS Code 整合…」中的「開啟整合安裝檔位置」，或找到 `release\v2.0.0\codex-account-switcher-vscode.vsix`。
 2. 在 VS Code 命令選單執行 `Extensions: Install from VSIX…`，選取該檔案。
 3. 執行 `Codex Roster: Enable Experimental Integration`，選取同一發行資料夾的 `ManagedBridge.exe`，閱讀並確認實驗功能說明。
 4. 等目前工作完成後，按 `Reload Window` 重新載入該視窗。首次啟用必須重新載入，新的 Codex 後端才會由整合管理。
