@@ -137,6 +137,11 @@ if ($releases.Count -ne 1 -or -not $releases[0].PSIsContainer -or $releases[0].N
     throw 'Expected exactly one versioned release directory.'
 }
 $release = $releases[0].FullName
+$version = [IO.File]::ReadAllText((Join-Path $clone 'obj\RosterVersion.txt'))
+if ($releases[0].Name -cne ('v' + $version) -or
+    !$launcherText.Contains('set "SWITCHER_RELEASE=%~dp0release\v' + $version + '"')) {
+    throw 'The launcher, build version resource and release folder must agree.'
+}
 Assert-Release
 
 $timestamps = @{}

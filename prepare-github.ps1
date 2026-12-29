@@ -10,6 +10,7 @@ if ([string]::IsNullOrWhiteSpace($Destination)) {
 $targetRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination).TrimEnd('\', '/')
 $files = @(
     'Setup-Roster.cmd', 'src/Roster/RosterUpdate.cs', 'tests/suites/RosterUpdateTests.cs',
+    'src/Roster/Workspace.cs', 'src/Roster/AccountCards.cs', 'src/Roster/TaskMonitor.cs',
     'ai_bridge/claude_desktop.py', 'ai_bridge/providers/claude.py', 'tests/test_bridge_claude.py',
     'ai_bridge/registration.py', 'ai_bridge/setup.py', 'ai_bridge/portable.py', 'tests/test_roster_setup.py',
     'docs/roster-setup.md', 'docs/roster-update.md', 'tests/test_roster_release.py',
@@ -42,6 +43,7 @@ $files = @(
     'docs/local-ai-bridge.md', 'docs/local-ai-bridge-validation.md',
     'ai_bridge/__init__.py', 'ai_bridge/__main__.py', 'ai_bridge/agents.example.toml',
     'ai_bridge/cli.py', 'ai_bridge/process_manager.py', 'ai_bridge/profile_manager.py',
+    'ai_bridge/_windows_readonly.py', 'ai_bridge/codex_models.py', 'ai_bridge/roster_tasks.py',
     'ai_bridge/security.py', 'ai_bridge/server.py', 'ai_bridge/storage.py', 'ai_bridge/task_manager.py', 'ai_bridge/workspace.py',
     'ai_bridge/providers/__init__.py', 'ai_bridge/providers/_guard.py', 'ai_bridge/providers/_output.py',
     'ai_bridge/providers/codex.py', 'ai_bridge/providers/gemini.py', 'ai_bridge/providers/antigravity.py', 'ai_bridge/providers/gemini-settings.json',

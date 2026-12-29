@@ -39,6 +39,11 @@ namespace CodexAccountSwitcher
         private const string Package5006Contents = "E508BDFD22FC40E7208FC817CE36F7584287D3322F1B8BD88DE4F5F735ED5099";
         private const long Package5006WebviewLength = 372413192;
         private const string Package5006WebviewSha256 = "8B134F495F406732C14870888991317C06739DF93534D17987A3DC7B5521901F";
+        private const string Package14179App = "9429026A913953932E3446741FBA7FF0EA4337C401EDA795699EF2996E349474";
+        private const string Package14179Cli = "FEC77E622AD6F7F56DA64DFC0CFC52ADC0B5E2D86FE05C70460C2EC1C3D2C330";
+        private const string Package14179Contents = "8AA59A40AC59C9BAB31D6FFD6675E16EA195A2160DE0382F2D0F7AB1EF65F849";
+        private const long Package14179WebviewLength = 430011556;
+        private const string Package14179WebviewSha256 = "D2F1D9B34F3B5F0D0F7463EE11B25487E52189289D75E54E91E90D9201E8A6F4";
         private static readonly byte[] PngSignature = { 137, 80, 78, 71, 13, 10, 26, 10 };
 
         internal static bool Matches(Stream archive, string archivePath, DesktopPackageTarget target, bool allowLocalWorkOnly)
@@ -48,7 +53,7 @@ namespace CodexAccountSwitcher
             string app = FileDigest(target.AppExecutable);
             if (app != ReviewedApp && app != November20App &&
                 !(allowLocalWorkOnly && (app == November21App || app == November21StoreUpdateApp || app == November24App ||
-                    app == Package6357App || app == Package13983App || app == Package5006App))) return false;
+                    app == Package6357App || app == Package13983App || app == Package5006App || app == Package14179App))) return false;
             string cli = FileDigest(target.CliExecutable);
             string expected = ExpectedContents(app, cli, allowLocalWorkOnly);
             if (expected == null || Fingerprint(archive, archivePath + ".unpacked") != expected) return false;
@@ -56,6 +61,8 @@ namespace CodexAccountSwitcher
                 return MatchesSplitWebview(archivePath, Package13983WebviewLength, Package13983WebviewSha256);
             if (app == Package5006App)
                 return MatchesSplitWebview(archivePath, Package5006WebviewLength, Package5006WebviewSha256);
+            if (app == Package14179App)
+                return MatchesSplitWebview(archivePath, Package14179WebviewLength, Package14179WebviewSha256);
             return true;
         }
 
@@ -69,6 +76,7 @@ namespace CodexAccountSwitcher
             if (allowLocalWorkOnly && app == Package6357App && cli == Package6357Cli) return Package6357Contents;
             if (allowLocalWorkOnly && app == Package13983App && cli == Package13983Cli) return Package13983Contents;
             if (allowLocalWorkOnly && app == Package5006App && cli == Package5006Cli) return Package5006Contents;
+            if (allowLocalWorkOnly && app == Package14179App && cli == Package14179Cli) return Package14179Contents;
             return null;
         }
 

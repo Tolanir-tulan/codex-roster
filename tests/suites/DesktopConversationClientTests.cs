@@ -146,6 +146,22 @@ namespace CodexAccountSwitcher
                     DesktopArchiveCompatibility.ExpectedContents(app, previousCli, true) == null,
                     "Package 5006 allowed continuation or a mismatched CLI.");
             });
+            test("Package 14179 requires the reviewed CLI and both archives for Local Work only", delegate
+            {
+                const string app = "9429026A913953932E3446741FBA7FF0EA4337C401EDA795699EF2996E349474";
+                const string cli = "FEC77E622AD6F7F56DA64DFC0CFC52ADC0B5E2D86FE05C70460C2EC1C3D2C330";
+                const string previousCli = "C1EF067DED4F73A84D01BEF762949B2003E0D69A12D08397B362B343C199D20A";
+                const string mainArchiveHash = "677CC6970DC57DE4BED3A65E5575E51945ACDCD93D44B5B0C82CCC04815C8880";
+                var digest = Enumerable.Range(0, 32).Select(i => Convert.ToByte(mainArchiveHash.Substring(i * 2, 2), 16)).ToArray();
+                Check(Rejected(() => DesktopLocalWorkPolicy.ValidateArchiveDigest(29560995, digest)),
+                    "The main archive alone authorized package 14179 without its renderer.");
+                Check(DesktopArchiveCompatibility.ExpectedContents(app, cli, true) ==
+                    "8AA59A40AC59C9BAB31D6FFD6675E16EA195A2160DE0382F2D0F7AB1EF65F849",
+                    "The reviewed Local Work profile was not recognized.");
+                Check(DesktopArchiveCompatibility.ExpectedContents(app, cli) == null &&
+                    DesktopArchiveCompatibility.ExpectedContents(app, previousCli, true) == null,
+                    "Package 14179 allowed continuation or a mismatched CLI.");
+            });
             test("Package 6357 verifies Local Work without authorizing desktop continuation", delegate
             {
                 const long length = 402897535;

@@ -76,13 +76,13 @@ class ReleaseTests(unittest.TestCase):
             source, modules = release.snapshot(self.root)
         self.assertEqual(modules, expected_modules)
         for name in release.BINARIES + ["test.exe", "credentials.json", ".venv/python.exe"]:
-            path = source / "release/v2.0.0" / name
+            path = source / "release/v2.0.1" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"test")
         (source / "obj").mkdir()
-        (source / "obj/RosterVersion.txt").write_bytes(b"2.0.0")
+        (source / "obj/RosterVersion.txt").write_bytes(b"2.0.1")
         package = self.root / "build.zip"
-        release.package(source, modules, "2.0.0", package)
+        release.package(source, modules, "2.0.1", package)
         with zipfile.ZipFile(package) as archive:
             self.assertCountEqual(archive.namelist(), release.BINARIES + ["RosterVersion.txt"] +
                                   release.FILES + modules)

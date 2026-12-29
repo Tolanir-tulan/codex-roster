@@ -186,7 +186,7 @@ async def check_read_access(executable, cwd, samples, env, timeout, cancelled):
 def workspace_denied(stdout, *directories):
     """A completed turn can still contain a failed workspace command."""
     roots = "|".join(re.escape(str(directory)) for directory in directories)
-    root = re.compile(f"(?:{roots})" + r"""(?=$|[\\\r\n'":)])""", re.I)
+    root = re.compile(f"(?:{roots})" + r"""(?=$|[\r\n'":)\\])""", re.I)
     for event in json_objects(stdout):
         item = event.get("item")
         if (event.get("type") != "item.completed" or not isinstance(item, dict)
