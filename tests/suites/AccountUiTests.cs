@@ -55,7 +55,10 @@ namespace CodexAccountSwitcher
             var track = (Border)box.Template.FindName("Track", box);
             var thumb = (System.Windows.Shapes.Ellipse)box.Template.FindName("Thumb", box);
             Check(box.IsChecked == enabled && state.Text == (enabled ? "已開啟" : "已關閉"));
-            Check(track.Background == (enabled ? RosterTheme.Success : RosterTheme.SwitchOff));
+            var onBrush = box.Name == "BudgetNotifications" ? RosterTheme.Primary : RosterTheme.Success;
+            var trackBrush = enabled ? onBrush : RosterTheme.SwitchOff;
+            Check(track.Background == trackBrush && track.BorderBrush == trackBrush);
+            Check(state.Foreground == (!box.IsEnabled ? RosterTheme.Muted : enabled ? onBrush : RosterTheme.Ink));
             Check(((SolidColorBrush)thumb.Fill).Color == Colors.White && thumb.ActualWidth == thumb.ActualHeight && thumb.ActualWidth > 0);
             Check(box.Focusable && box.IsTabStop && state.ActualWidth > 0 && state.ActualWidth >= state.DesiredSize.Width - state.Margin.Left);
             double center = thumb.TranslatePoint(new Point(thumb.ActualWidth / 2, 0), track).X;

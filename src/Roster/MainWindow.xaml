@@ -5,6 +5,9 @@
   <Window.Resources>
     <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
     <Style x:Key="BudgetLimitSwitch" TargetType="CheckBox">
+      <Style.Resources>
+        <x:Static x:Key="SwitchOnBrush" Member="roster:RosterTheme.Success"/>
+      </Style.Resources>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="CheckBox">
           <Border x:Name="FocusRing" BorderThickness="2" BorderBrush="Transparent" CornerRadius="8" Padding="4" Background="Transparent">
@@ -19,11 +22,11 @@
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Track" Property="Background" Value="{x:Static roster:RosterTheme.Success}"/>
-              <Setter TargetName="Track" Property="BorderBrush" Value="{x:Static roster:RosterTheme.Success}"/>
+              <Setter TargetName="Track" Property="Background" Value="{DynamicResource SwitchOnBrush}"/>
+              <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource SwitchOnBrush}"/>
               <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
               <Setter TargetName="State" Property="Text" Value="已開啟"/>
-              <Setter TargetName="State" Property="Foreground" Value="{x:Static roster:RosterTheme.Success}"/>
+              <Setter TargetName="State" Property="Foreground" Value="{DynamicResource SwitchOnBrush}"/>
             </Trigger>
             <Trigger Property="IsChecked" Value="{x:Null}">
               <Setter TargetName="State" Property="Text" Value="未確認"/>
@@ -40,6 +43,9 @@
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="NotificationSwitch" TargetType="CheckBox" BasedOn="{StaticResource BudgetLimitSwitch}">
+      <Style.Resources>
+        <x:Static x:Key="SwitchOnBrush" Member="roster:RosterTheme.Primary"/>
+      </Style.Resources>
       <Setter Property="Content" Value="提示通知"/>
       <Setter Property="IsChecked" Value="{Binding NotificationsEnabled, Mode=OneWay}"/>
       <Setter Property="Foreground" Value="{x:Static roster:RosterTheme.Ink}"/>
